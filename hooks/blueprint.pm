@@ -540,6 +540,9 @@ sub perform {
 				$self->add_files("overlay/addons/openbao-shamir-seal.yml");
 			}
 
+		} elsif ( $feature eq 'bosh-lb' && $self->want_feature('ocfp') ) {
+			# The ocfp branch above has already added ocfp/bosh-lb.yml.
+
 		} elsif ( basic_feature($feature) ) {
 			$self->add_files("overlay/addons/${feature}.yml");
 			$self->add_files_if_exists("overlay/releases/${feature}.yml");
