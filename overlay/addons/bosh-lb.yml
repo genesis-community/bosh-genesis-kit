@@ -1,0 +1,11 @@
+--- # Attach the director VM to the load balancer VM extension
+#
+# The extension itself lives in the cloud config, which a classic env's
+# operator supplies, so this file only names it.  Set
+# params.bosh_lb_vm_ext when the cloud config calls it something other
+# than bosh-lb.
+instance_groups:
+- name: bosh
+  vm_extensions:
+  - (( replace ))
+  - (( grab params.bosh_lb_vm_ext || "bosh-lb" ))

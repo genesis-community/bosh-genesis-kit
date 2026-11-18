@@ -99,6 +99,18 @@ test_env(
 	},
 );
 
+# bosh-lb attaches the director to the load balancer VM extension that the
+# deploying director's cloud config defines.  A create-env BOSH has no cloud
+# config, so the blueprint refuses the feature there.
+test_env(name => 'bosh-lb',               cloud_config => 'vsphere');
+test_env(
+	name   => 'proto-bosh-lb',
+	output_matchers => {
+		genesis_check    => qr/bosh-lb.*create-env BOSH has no cloud\s+config/is,
+		genesis_manifest => qr/bosh-lb.*create-env BOSH has no cloud\s+config/is,
+	},
+);
+
 test_env(name => 'all-addons',            cloud_config => 'vsphere');
 test_env(name => 'all-addons-source',     cloud_config => 'aws');
 

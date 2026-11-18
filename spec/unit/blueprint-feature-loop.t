@@ -127,4 +127,25 @@ subtest 'bosh-lb under ocfp attaches the bosh-lb VM extension' => sub {
 	ok(-f "$KIT/$_", "selected file exists: $_") for @{ $files // [] };
 };
 
+subtest 'bosh-lb in a classic director-deployed env attaches the VM extension' => sub {
+	my ($files, $err) = blueprint(
+		iaas => 'vsphere', features => [qw/bosh-lb/],
+	);
+	ok(defined $files, 'the blueprint completes') or diag($err);
+	is(count_of('overlay/addons/bosh-lb.yml', $files // []), 1,
+		'overlay/addons/bosh-lb.yml is selected exactly once');
+	is(count_of('ocfp/bosh-lb.yml', $files // []), 0,
+		'the ocfp file is not selected');
+	ok(-f "$KIT/$_", "selected file exists: $_") for @{ $files // [] };
+};
+
+subtest 'bosh-lb in a classic create-env env is refused' => sub {
+	my ($files, $err) = blueprint(
+		iaas => 'vsphere', create_env => 1, features => [qw/bosh-lb/],
+	);
+	ok(!defined $files, 'the blueprint stops');
+	like($err // '', qr/bosh-lb.*cloud config/is,
+		'the error says the VM extension comes from cloud config');
+};
+
 done_testing;

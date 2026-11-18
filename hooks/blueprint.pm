@@ -543,6 +543,22 @@ sub perform {
 		} elsif ( $feature eq 'bosh-lb' && $self->want_feature('ocfp') ) {
 			# The ocfp branch above has already added ocfp/bosh-lb.yml.
 
+		} elsif ( $feature eq 'bosh-lb' ) {
+			# The VM extension is defined in the cloud config of the director
+			# that deploys this one.  A create-env director has no cloud
+			# config, so the extension would be silently ignored there.
+			if ( $self->is_create_env ) {
+				$abort = 1;
+				error(
+					"The #c{bosh-lb} feature attaches a VM extension from the cloud " .
+					"config of the director that deploys this one, and a create-env " .
+					"BOSH has no cloud config.  Remove #c{bosh-lb}, or deploy this " .
+					"director from another BOSH director."
+				);
+				next;
+			}
+			$self->add_files('overlay/addons/bosh-lb.yml');
+
 		} elsif ( basic_feature($feature) ) {
 			$self->add_files("overlay/addons/${feature}.yml");
 			$self->add_files_if_exists("overlay/releases/${feature}.yml");

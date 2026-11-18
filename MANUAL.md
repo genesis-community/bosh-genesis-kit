@@ -1269,6 +1269,10 @@ An existing BOSH director requires `genesis add-secrets` before its next deploy 
 
 To add the node exporter for integration with Prometheus, add the `node-exporter` feature.  This is only needed when using `proto` features, as it is normally integrated via the runtime config.  There are no parameters needed for this feature.
 
+### Director Load Balancer: `bosh-lb`
+
+The `bosh-lb` feature attaches the director VM to a load balancer through a VM extension in the cloud config of the director that deploys it. The extension is named `bosh-lb` by default, and `params.bosh_lb_vm_ext` names a different one. The kit does not create the extension, so the cloud config has to define it before we deploy. A create-env BOSH has no cloud config, so the blueprint refuses the feature there.
+
 ### Trust Parent BOSH: `trust-parent-bosh`
 
 Adds the parent (management) BOSH director's CA certificate to the trusted certificates list for all VMs deployed by this child BOSH director. This enables secure communication between child-deployed VMs and the parent BOSH that deployed this director.
