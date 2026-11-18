@@ -19,7 +19,7 @@ The **BOSH Genesis Kit v3** deploys a BOSH Director, either as a standalone mana
     - [Feature Relationships and Dependencies](#feature-relationships-and-dependencies)
     - [Cloud Infrastructure Features](#cloud-infrastructure-features)
     - [Blobstore Options](#amazon-s3-s3-blobstore-and-s3-blobstore-iam-instance-profile)
-    - [External Database Options](#external-database-external-db-mysql-external-db-postgres-external-db-vault)
+    - [External Database Options](#external-database-external-db-mysql-external-db-postgres)
     - [OCFP Reference Architecture](#ocfp-reference-architecture)
     - [Trust Parent BOSH](#trust-parent-bosh-trust-parent-bosh)
     - [Other Features](#disable-operator-access-skip-op-users)
@@ -272,7 +272,8 @@ Features in this kit can interact with and depend on each other. Understanding t
 The kit supports the following external database options:
 - `external-db-postgres` - Use external PostgreSQL database
 - `external-db-mysql` - Use external MySQL database
-- `external-db-vault` - Use external database with credentials from Vault (used with OCFP)
+
+These features are refused under `ocfp`. An OCFP environment reads its database connection details from Vault unless it lists `internal-db`, as described under [OCFP External Database Integration](#ocfp-external-database-integration).
 
 ### OpenBao Colocation
 
@@ -841,21 +842,22 @@ You can also use `minio-blobstore` feature to use an external Minio blobstore to
 
 ## Database Configuration Options
 
-### External Database: `external-db-mysql`, `external-db-postgres`, `external-db-vault`
+### External Database: `external-db-mysql`, `external-db-postgres`
 
 The BOSH Genesis Kit supports using externally provisioned databases for the BOSH Director, UAA, and CredHub components. This provides better scalability, reliability, and maintenance for production deployments.
 
 #### External Database Features
 
-There are three different features available for external database integration:
+There are two features available for external database integration outside OCFP:
 
-1. **`external-db-vault`** - The preferred method for OCFP deployments, which reads database connection information from Vault
-2. **`external-db-postgres`** - For connecting to external PostgreSQL databases
-3. **`external-db-mysql`** - For connecting to external MySQL databases
+1. **`external-db-postgres`** - For connecting to external PostgreSQL databases
+2. **`external-db-mysql`** - For connecting to external MySQL databases
+
+An OCFP environment uses neither feature. The `ocfp` feature reads the database connection details from Vault on its own, as described in [Using an external database under OCFP](#using-an-external-database-under-ocfp).
 
 #### Common External Database Parameters
 
-When using any of the external database features, you'll need to provide:
+When using either of the external database features, you'll need to provide:
 
 - `external_db_host` - Hostname of the external database server
 - `external_db_ca` - CA certificate to verify the database server's TLS certificate
@@ -875,13 +877,15 @@ TLS is enabled by default for connecting to external databases. If your database
 
 > **Warning**: Using databases without TLS is not recommended for production deployments as it exposes sensitive data in transit.
 
-#### Using external-db-vault
+#### Using an external database under OCFP
 
-When using the `external-db-vault` feature (recommended for OCFP deployments), the kit will read database connection information from the following Vault paths:
+An environment with the `ocfp` feature uses an external database unless it also lists the `internal-db` feature. Without `internal-db`, the kit adds the `+ocfp-ext-db` virtual feature, and it reads the database connection information from the following Vault paths under the environment's secrets base:
 
-- `secret/{env-path}/db/bosh`: BOSH Director database connection details
-- `secret/{env-path}/db/credhub`: CredHub database connection details
-- `secret/{env-path}/db/uaa`: UAA database connection details
+- `<secrets_base>db/bosh`: BOSH Director database connection details
+- `<secrets_base>db/credhub`: CredHub database connection details
+- `<secrets_base>db/uaa`: UAA database connection details
+
+It also adds the CA in `<secrets_mount>certs/dbs:ca` to the trusted certificates.
 
 Each of these paths should contain the following keys:
 - `scheme`: Database scheme (e.g., "postgres")
@@ -927,7 +931,7 @@ kit:
 
 When the `ocfp` feature is enabled, it brings in several related features:
 
-- **`external-db-vault`**: Integration with external databases (configured via Vault)
+- **`+ocfp-ext-db`**: Integration with external databases configured via Vault, unless the `internal-db` feature is listed
 - **`s3-blobstore` or `minio-blobstore`**: External blobstore integration
 - **Runtime configs**: Specialized runtime configs for metrics, logging, and tooling
 
@@ -942,7 +946,7 @@ The OCFP workflow follows this pattern:
    - `secret/{env-path}/db/{bosh,credhub,uaa}:{hostname,ca,...}`
 
 3. **Environment Initialization**: A Genesis environment file is generated based on Vault values
-   - The file uses the `ocfp` and `external-db-vault` features
+   - The file uses the `ocfp` feature, which reads the database details from Vault
 
 4. **Deployment**: The BOSH director is deployed with OCFP-specific configurations
 
@@ -978,7 +982,7 @@ The OCFP Reference Architecture approach to external database integration is:
    - Stores connection information in Vault at:
      `secret/{env-path}/db/{bosh,credhub,uaa}:{hostname,ca,...}`
 
-3. **Environment Initialization**: The environment file is generated with the `external-db-vault` feature
+3. **Environment Initialization**: The environment file is generated with the `ocfp` feature and without `internal-db`, so the kit adds the `+ocfp-ext-db` virtual feature
 
 4. **Deployment**: When deployed, the BOSH director connects to the external databases using information from Vault
 
