@@ -77,6 +77,12 @@ sub check_environment_parameters {
 	# Check trust-parent-bosh feature requirements
 	if ($self->env->has_feature('trust-parent-bosh') && !$self->env->has_feature('ocfp')) {
 		$self->start_check('trust-parent-bosh');
+		return $self->check_result(
+			'trust-parent-bosh',
+			'failed',
+			"The trust-parent-bosh feature needs a director that another BOSH " .
+			"deploys; a create-env BOSH has no parent director"
+		) if $self->use_create_env;
 		my $parent_env = $self->env->lookup('genesis.bosh_env');
 		unless ($parent_env) {
 			return $self->check_result(
@@ -86,13 +92,14 @@ sub check_environment_parameters {
 			);
 		}
 
-		# Check if parent exodus data exists
-		my $parent_ca = $self->env->exodus_lookup("$parent_env/bosh", "ca_cert");
+		# Read the CA from the same exodus record the manifest reads it from
+		# (genesis.bosh_exodus_base), which is the deploying director's.
+		my $parent_ca = eval { $self->env->director_exodus_lookup('ca_cert') };
 		unless ($parent_ca) {
 			return $self->check_result(
 				'trust-parent-bosh',
 				'warning',
-				"Cannot find parent BOSH CA certificate in exodus/$parent_env/bosh:ca_cert"
+				"Cannot find the ca_cert of the $parent_env BOSH director in its exodus data"
 			);
 		}
 		$self->check_result('trust-parent-bosh');

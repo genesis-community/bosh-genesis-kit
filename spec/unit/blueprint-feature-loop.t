@@ -148,4 +148,35 @@ subtest 'bosh-lb in a classic create-env env is refused' => sub {
 		'the error says the VM extension comes from cloud config');
 };
 
+subtest 'trust-parent-bosh in a classic director-deployed env trusts the parent CA' => sub {
+	my ($files, $err) = blueprint(
+		iaas => 'vsphere', features => [qw/trust-parent-bosh/],
+	);
+	ok(defined $files, 'the blueprint completes') or diag($err);
+	is(count_of('overlay/addons/trust-parent-bosh.yml', $files // []), 1,
+		'overlay/addons/trust-parent-bosh.yml is selected exactly once');
+	ok(-f "$KIT/$_", "selected file exists: $_") for @{ $files // [] };
+};
+
+subtest 'trust-parent-bosh in a classic create-env env is refused' => sub {
+	my ($files, $err) = blueprint(
+		iaas => 'vsphere', create_env => 1, features => [qw/trust-parent-bosh/],
+	);
+	ok(!defined $files, 'the blueprint stops');
+	like($err // '', qr/trust-parent-bosh.*create-env BOSH has no parent/is,
+		'the error says a create-env BOSH has no parent director');
+};
+
+subtest 'trust-parent-bosh under ocfp is folded into the ocfp feature' => sub {
+	my ($files, $err) = blueprint(
+		iaas => 'gcp', type => 'ocf', ocfp => 1,
+		features => [qw/ocfp trust-parent-bosh/],
+	);
+	ok(defined $files, 'the blueprint completes') or diag($err);
+	is(count_of('ocfp/trust-parent-bosh.yml', $files // []), 1,
+		'ocfp/trust-parent-bosh.yml is selected exactly once');
+	is(count_of('overlay/addons/trust-parent-bosh.yml', $files // []), 0,
+		'the classic overlay is not selected');
+};
+
 done_testing;

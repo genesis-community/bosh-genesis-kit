@@ -1277,10 +1277,11 @@ The `bosh-lb` feature attaches the director VM to a load balancer through a VM e
 
 Adds the parent (management) BOSH director's CA certificate to the trusted certificates list for all VMs deployed by this child BOSH director. This enables secure communication between child-deployed VMs and the parent BOSH that deployed this director.
 
-- **Applicability**: Only for non-create-env (child) BOSH deployments
+- **Applicability**: Only for non-create-env (child) BOSH deployments. The blueprint refuses the feature on a create-env BOSH, which has no parent director.
 - **Auto-enabled**: For OCFP OCF environments
 - **Required Parameter**: `genesis.bosh_env` (the name of the parent BOSH environment)
-- **Exodus Dependency**: Requires `exodus/<parent_env>/bosh:ca_cert` to exist
+- **Exodus Dependency**: Reads `ca_cert` from the parent director's exodus data, and `genesis <env> check` warns when it is missing
+- **Combines with `trusted_certs`**: The parent CA comes first in the bundle, followed by any certificates set in `params.trusted_certs`
 
 When using this feature with non-OCFP deployments, you must specify the parent BOSH environment name:
 

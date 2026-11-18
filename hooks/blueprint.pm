@@ -52,7 +52,7 @@ sub perform {
 		s3-blobstore iam-instance-profile s3-blobstore-iam-instance-profile
 		minio-blobstore node-exporter source-releases resolute use-jammy trust-blacksmith-ca
 		blacksmith-integration doomsday-integration bosh-metrics bosh-lb
-		bosh-dns-healthcheck netop-access sysop-access openbao bbr
+		bosh-dns-healthcheck netop-access sysop-access openbao bbr trust-parent-bosh
 		pve-external-blobstore pve-userpass-auth pve-ha-dlb pve-storage-sets
 	);
 
@@ -368,6 +368,22 @@ sub perform {
 				? "overlay/addons/external-db-no-tls.yml"
 				: "overlay/addons/external-db-ca.yml"
 			);
+
+		} elsif ( $feature eq 'trust-parent-bosh' ) {
+			# The ocfp feature folds this one in (ocfp/trust-parent-bosh.yml),
+			# so only a classic env reaches this branch.  The parent CA comes
+			# from genesis.bosh_exodus_base, which Genesis only sets for a
+			# director that another director deploys.
+			if ( $self->is_create_env ) {
+				$abort = 1;
+				error(
+					"The #c{trust-parent-bosh} feature trusts the CA of the director " .
+					"that deploys this one, and a create-env BOSH has no parent " .
+					"director.  Remove #c{trust-parent-bosh} from the features list."
+				);
+				next;
+			}
+			$self->add_files('overlay/addons/trust-parent-bosh.yml');
 
 		} elsif ( $feature eq 'trust-blacksmith-ca' ) {
 			$self->add_files('overlay/addons/trust-blacksmith-ca.yml')

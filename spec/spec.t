@@ -111,6 +111,19 @@ test_env(
 	},
 );
 
+# trust-parent-bosh puts the parent director's CA ahead of params.trusted_certs
+# in the bundle the director hands its VMs.  The parent's exodus data is not
+# under this env's own exodus path, so its ca_cert is seeded in the vault
+# cache (spec/vault/trust-parent-bosh.yml) at secret/exodus/trust-parent/bosh.
+test_env(name => 'trust-parent-bosh',     cloud_config => 'vsphere');
+test_env(
+	name   => 'proto-trust-parent-bosh',
+	output_matchers => {
+		genesis_check    => qr/trust-parent-bosh.*create-env BOSH has no\s+parent/is,
+		genesis_manifest => qr/trust-parent-bosh.*create-env BOSH has no\s+parent/is,
+	},
+);
+
 test_env(name => 'all-addons',            cloud_config => 'vsphere');
 test_env(name => 'all-addons-source',     cloud_config => 'aws');
 

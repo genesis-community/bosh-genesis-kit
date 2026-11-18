@@ -1,8 +1,14 @@
---- # Add parent BOSH director's CA cert to trusted certificates
+--- # Add the parent BOSH director's CA cert to the trusted certificates
+#
+# The director hands bosh-variables.trusted_ca_cert to every VM it deploys.
+# overlay/base.yml fills it from params.trusted_certs alone, so this file
+# puts the parent CA in front of the operator's own certificates.  It reads
+# params.trusted_certs and leaves it alone, because a param that refers to
+# itself is a cycle that spruce refuses to merge.
 meta:
-  genesis:
-    bosh_env:
-      cert: (( vault genesis.bosh_exodus_base ":ca_cert" ))
+  trust_parent_bosh:
+    ca_cert:       (( vault genesis.bosh_exodus_base ":ca_cert" ))
+    trusted_certs: (( grab params.trusted_certs || "" ))
 
-params:
-  trusted_certs: (( concat params.trusted_certs "\n" meta.genesis.bosh_env.cert ))
+bosh-variables:
+  trusted_ca_cert: (( join "\n" meta.trust_parent_bosh.ca_cert meta.trust_parent_bosh.trusted_certs ))
