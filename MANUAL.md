@@ -238,18 +238,11 @@ Features in this kit can interact with and depend on each other. Understanding t
 
 - **Management BOSH**: If `genesis.use_create_env` is set to `true` or if the `proto` feature is activated, the kit will enforce management BOSH mode and add the `+proto` virtual feature. This is used for deploying standalone BOSH directors via `bosh create-env`.
 
-- **IaaS Providers**: You must select exactly one IaaS provider feature:
-  - `vsphere`
-  - `aws`
-  - `azure`
-  - `google`
-  - `openstack`
-  - `stackit`
-  - `warden`
+- **IaaS Providers**: You must name exactly one IaaS in `kit.iaas`, one of `aws`, `azure`, `google` (or `gcp`), `openstack`, `pve`, `stackit`, `vsphere`, or `warden`. The IaaS is not a feature. See [Cloud Infrastructure Features](#cloud-infrastructure-features).
 
 ### AWS-Related Features
 
-- When using `aws` or `aws-cpi`:
+- When `kit.iaas` is `aws`:
   - If `iam-instance-profile` is not enabled, the `+aws-secret-access-keys` virtual feature is added
   - If using `s3-blobstore` without `s3-blobstore-iam-instance-profile`, the `+s3-blobstore-secret-access-keys` virtual feature is added
 
@@ -340,7 +333,15 @@ in [bosh-cli manual][1].
 
 ### Cloud Infrastructure Features
 
-Each environment must specify at least one feature, which is which Infrastructure will be deployed by the BOSH director. This determines which Cloud Provider Interface (CPI) will be selected, as well as the required parameters needed to function.
+Each environment must name the infrastructure the BOSH director deploys to in `kit.iaas`. This determines which Cloud Provider Interface (CPI) will be selected, as well as the required parameters needed to function.
+
+```yaml
+kit:
+  name: bosh
+  iaas: vsphere
+```
+
+The IaaS used to be selected by listing it as a feature, and that form is deprecated. A classic environment that still lists its IaaS as a feature gets a warning when the feature matches `kit.iaas`, or when `kit.iaas` is unset and Genesis derives the IaaS from the feature. Every other form is an error, which covers an IaaS feature in an `ocfp` environment, one that disagrees with `kit.iaas`, and the old `<iaas>-cpi` and `<iaas>-init` features.
 
 #### Supported Infrastructure Providers
 
@@ -350,12 +351,12 @@ Each environment must specify at least one feature, which is which Infrastructur
 * `google` - for deploying to Google Cloud Platform
 * `openstack` - for deploying to OpenStack
 * `stackit` - for deploying to STACKIT (Open Telekom Cloud)
-* `pve` - for deploying to a Proxmox VE cluster (selected with `kit.iaas: pve`)
+* `pve` - for deploying to a Proxmox VE cluster
 * `warden` - for deploying to BOSH Warden containers (typically for development environments)
 
 #### Deploying to Amazon Web Services: `aws`
 
-To deploy a BOSH director onto Amazon Web Services, activate the `aws` feature and provide the following parameters:
+To deploy a BOSH director onto Amazon Web Services, set `kit.iaas: aws` and provide the following parameters:
 
   - `aws_region` - The AWS region you wish to deploy to.
     **Required**.
@@ -396,7 +397,7 @@ If you are not using IAM Instance Profiles, then you will need to provide the fo
 
 #### Deploying to Microsoft Azure: `azure`
 
-To deploy a BOSH director onto Microsoft's Azure cloud platform, activate the `azure` feature and provide the following parameters:
+To deploy a BOSH director onto Microsoft's Azure cloud platform, set `kit.iaas: azure` and provide the following parameters:
 
   - `azure_resource_group` - The resource group to place all BOSH-deployed VMs into.  This must match the resource group that BOSH itself was deployed to (for non-proto-BOSHes), or it will be unable to communicate back to the parent BOSH.
     **Required**
@@ -430,7 +431,7 @@ The following secrets will be pulled from the vault during deployment, and are p
 
 #### Deploying to Google Cloud Platform: `google`
 
-To deploy a BOSH director into Google's Cloud Platform, activate the `google` feature and provide the following parameters:
+To deploy a BOSH director into Google's Cloud Platform, set `kit.iaas: google` and provide the following parameters:
 
   - `google_project` - The name of the Google Cloud Platform project to deploy to.  This must be the internal ID (the one with a randomized number at the end).
     **Required**
@@ -460,7 +461,7 @@ The following secrets will be added to the vault during `genesis new` or `genesi
 
 #### Deploying to Openstack: `openstack`
 
-To deploy a BOSH director onto an OpenStack virtualization cluster, activate the `openstack` feature and provide the following parameters:
+To deploy a BOSH director onto an OpenStack virtualization cluster, set `kit.iaas: openstack` and provide the following parameters:
 
   - `openstack_auth_url` - The full URL to the OpenStack authentication backend.
     **Required**
@@ -493,7 +494,7 @@ The following secrets will be pulled from the vault:
 
 #### Deploying to VMWare vSphere: `vsphere`
 
-To deploy a BOSH director onto a vCenter-managed vSphere ESXi cluster (v5.5 or newer), activate the `vsphere` feature and provide the following parameters:
+To deploy a BOSH director onto a vCenter-managed vSphere ESXi cluster (v5.5 or newer), set `kit.iaas: vsphere` and provide the following parameters:
 
   - `vsphere_datacenter` - The name of the vSphere data center where BOSH will deploy things.
     **Required**
@@ -529,7 +530,7 @@ The following secrets will be created during `genesis new` or `genesis add-secre
 
 #### Deploying to STACKIT: `stackit`
 
-To deploy a BOSH director onto a STACKIT (Open Telekom Cloud) virtualization cluster, activate the `stackit` feature and provide the following parameters:
+To deploy a BOSH director onto a STACKIT (Open Telekom Cloud) virtualization cluster, set `kit.iaas: stackit` and provide the following parameters:
 
   - `stackit_auth_url` - The full URL to the STACKIT authentication backend.
     **Required**
@@ -811,7 +812,7 @@ An environment that genuinely needs one of them sets it through `bosh-configs.di
 
 #### Deploying to Bosh Warden Containers: `warden`
 
-To deploy a BOSH director in a "BOSH-Lite" configuration using Warden containers for its deployment, use the `warden` feature.  **NOTE:** the `warden` feature does not support management BOSH deployments (via `bosh create-env`) at this time.
+To deploy a BOSH director in a "BOSH-Lite" configuration using Warden containers for its deployment, set `kit.iaas: warden`.  **NOTE:** the warden CPI does not support management BOSH deployments (via `bosh create-env`) at this time.
 
 ## Blobstore Configuration Options
 
@@ -924,8 +925,8 @@ To enable OCFP support, add the `ocfp` feature to your environment:
 kit:
   name: bosh
   version: 3.0.5
+  iaas: vsphere  # or other IaaS provider
   features:
-    - vsphere  # or other IaaS provider
     - ocfp
 ```
 
@@ -1524,8 +1525,7 @@ Deploying BOSH director to vSphere
 kit:
   name:    bosh
   version: 2.0.0
-  features:
-    - vsphere
+  iaas:    vsphere
 
 genesis:
   env: acme-us-east-1-prod
