@@ -955,18 +955,17 @@ The OCFP workflow follows this pattern:
 
 #### OCFP Runtime Configs
 
-The OCFP Reference Architecture maintains several runtime configs:
+The kit builds its runtime configs in its `runtime-config` hook, and the separate `ocfp-runtime-configs`, `ocfp-runtime-configs-syslog`, and `ocfp-runtime-configs-system-metrics` addons no longer exist. The post-deploy hook uploads the BOSH DNS runtime config after every deploy, and the `runtime-config` (`rc`) addon generates and uploads any of the four configs on demand:
 
-1. **Base Runtime Configs**: (`do ocfp-runtime-configs` or `do orc`)
-   - **ocfp-bosh-dns**: BOSH DNS configuration
-   - **ocfp-toolbelt**: Essential troubleshooting tools for all VMs
+- `dns`, the BOSH DNS configuration
 
-2. **Syslog Runtime Configs**: (`do ocfp-runtime-configs-syslog` or `do osl`)
-   - **ocfp-syslog**: Syslog forwarding for Linux VMs
-   - **ocfp-windows-syslog**: Syslog forwarding for Windows VMs
+- `ops-access`, the netop and sysop access configuration
 
-3. **System Metrics**: (`do ocfp-runtime-configs-system-metrics` or `do osm`)
-   - **ocfp-system-metrics**: VM metrics collection
+- `toolbelt`, the troubleshooting tools for all VMs
+
+- `syslog`, syslog forwarding for Linux VMs, and for Windows VMs when the director has Windows stemcells
+
+For example, `genesis <env> do rc syslog -y` uploads the syslog config without prompting. The system metrics runtime config is no longer built by this kit, because it moved to the `system_metrics` build of the cf kit.
 
 #### OCFP External Database Integration
 
@@ -1480,32 +1479,6 @@ Declining the interactive stemcell prompt is a choice, not a failure, and does n
   ```
 
   If no options are specified, all environment variables will be printed.
-
-- `ocfp-runtime-configs` or `orc` - When using the OCFP reference architecture, generates and uploads the base OCFP runtime configs to the BOSH director. These include:
-  - `ocfp-bosh-dns`: BOSH DNS configuration
-  - `ocfp-toolbelt`: Essential troubleshooting tools for all VMs
-
-  ```
-  Options:
-    -y    Upload changes without prompting for confirmation
-  ```
-
-- `ocfp-runtime-configs-syslog` or `osl` - When using the OCFP reference architecture, generates and uploads the syslog forwarding runtime configs to the BOSH director. These include:
-  - `ocfp-syslog`: Syslog forwarding for Linux VMs
-  - `ocfp-windows-syslog`: Syslog forwarding for Windows VMs
-
-  ```
-  Options:
-    -y    Upload changes without prompting for confirmation
-  ```
-
-- `ocfp-runtime-configs-system-metrics` or `osm` - When using the OCFP reference architecture, generates and uploads the system metrics runtime config to the BOSH director:
-  - `ocfp-system-metrics`: VM metrics collection
-
-  ```
-  Options:
-    -y    Upload changes without prompting for confirmation
-  ```
 
 - `resurrection` or `easter` - Controls the BOSH Resurrector, which automatically tries to recover VMs in a failed state:
   
