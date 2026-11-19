@@ -1,0 +1,8 @@
+--- # Build one trusted certificate bundle for trust-bosh and trust-parent-bosh
+#
+# Both features set bosh-variables.trusted_ca_cert, and the one that loads
+# last would drop the other's certificate.  The blueprint adds this file
+# after them when both are on, so the bundle holds the parent director's CA,
+# then this director's CA, then the operator's params.trusted_certs.
+bosh-variables:
+  trusted_ca_cert: (( join "\n" meta.trust_parent_bosh.ca_cert meta.trust_bosh.ca_cert meta.trust_bosh.trusted_certs ))

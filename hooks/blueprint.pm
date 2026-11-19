@@ -53,6 +53,7 @@ sub perform {
 		minio-blobstore node-exporter source-releases resolute use-jammy trust-blacksmith-ca
 		blacksmith-integration doomsday-integration bosh-metrics bosh-lb
 		bosh-dns-healthcheck netop-access sysop-access openbao bbr trust-parent-bosh
+		trust-bosh
 		pve-external-blobstore pve-userpass-auth pve-ha-dlb pve-storage-sets
 	);
 
@@ -314,6 +315,7 @@ sub perform {
 		}
 	}
 
+	my $trust_both = 0;
 	for my $feature ( $self->features ) {
 		if ( $feature eq 'iam-instance-profile' ) {
 			bail("Cannot use IAM instance profiles if not deploying to AWS") if $iaas ne 'aws';
@@ -384,6 +386,14 @@ sub perform {
 				next;
 			}
 			$self->add_files('overlay/addons/trust-parent-bosh.yml');
+
+		} elsif ( $feature eq 'trust-bosh' ) {
+			# The ocfp feature folds this one in (ocfp/trust-bosh.yml), so only a
+			# classic env reaches this branch.  Both overlays write the one
+			# bundle, so when trust-parent-bosh is on too, the combined overlay
+			# below replaces their two values with a single well formed one.
+			$self->add_files('overlay/addons/trust-bosh.yml');
+			$trust_both = 1 if $self->want_feature('trust-parent-bosh');
 
 		} elsif ( $feature eq 'trust-blacksmith-ca' ) {
 			$self->add_files('overlay/addons/trust-blacksmith-ca.yml')
@@ -607,6 +617,11 @@ sub perform {
 		"#R{Cannot continue} - fix your #C{%s} file to resolve these issues.",
 		$self->relative_env_path,
 	) if $abort;
+
+	# trust-bosh and trust-parent-bosh both set the bundle the director hands
+	# its VMs, so one overlay builds it from all three sources.  It has to
+	# load after the two single overlays.
+	$self->add_files('overlay/addons/trust-bosh-and-parent.yml') if $trust_both;
 
 	# Ubuntu resolute stemcells (opt-in; the default stays ubuntu-noble).
 	#

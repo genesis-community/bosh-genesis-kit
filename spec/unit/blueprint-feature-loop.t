@@ -179,4 +179,44 @@ subtest 'trust-parent-bosh under ocfp is folded into the ocfp feature' => sub {
 		'the classic overlay is not selected');
 };
 
+subtest 'trust-bosh in a classic env trusts the director CA' => sub {
+	for my $create_env (0, 1) {
+		my ($files, $err) = blueprint(
+			iaas => 'vsphere', create_env => $create_env, features => [qw/trust-bosh/],
+		);
+		ok(defined $files, "the blueprint completes (create_env=$create_env)") or diag($err);
+		is(count_of('overlay/addons/trust-bosh.yml', $files // []), 1,
+			'overlay/addons/trust-bosh.yml is selected exactly once');
+		is(count_of('overlay/addons/trust-bosh-and-parent.yml', $files // []), 0,
+			'the combined overlay is not selected');
+		ok(-f "$KIT/$_", "selected file exists: $_") for @{ $files // [] };
+	}
+};
+
+subtest 'trust-bosh with trust-parent-bosh builds one bundle' => sub {
+	for my $order ([qw/trust-bosh trust-parent-bosh/], [qw/trust-parent-bosh trust-bosh/]) {
+		my ($files, $err) = blueprint(iaas => 'vsphere', features => $order);
+		ok(defined $files, "the blueprint completes (@$order)") or diag($err);
+		my @f = @{ $files // [] };
+		is(count_of('overlay/addons/trust-bosh-and-parent.yml', \@f), 1,
+			'the combined overlay is selected exactly once');
+		my ($last) = grep { $f[$_] eq 'overlay/addons/trust-bosh-and-parent.yml' } 0..$#f;
+		my ($a)    = grep { $f[$_] eq 'overlay/addons/trust-bosh.yml' } 0..$#f;
+		my ($b)    = grep { $f[$_] eq 'overlay/addons/trust-parent-bosh.yml' } 0..$#f;
+		ok(defined $last && defined $a && defined $b && $last > $a && $last > $b,
+			'the combined overlay loads after both single overlays');
+		ok(-f "$KIT/$_", "selected file exists: $_") for @f;
+	}
+};
+
+subtest 'trust-bosh under ocfp is folded into the ocfp feature' => sub {
+	my ($files, $err) = blueprint(
+		iaas => 'gcp', type => 'ocf', ocfp => 1,
+		features => [qw/ocfp trust-bosh/],
+	);
+	ok(defined $files, 'the blueprint completes') or diag($err);
+	is(count_of('overlay/addons/trust-bosh.yml', $files // []), 0,
+		'the classic overlay is not selected');
+};
+
 done_testing;

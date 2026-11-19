@@ -124,6 +124,12 @@ test_env(
 	},
 );
 
+# trust-bosh puts the director's own CA ahead of params.trusted_certs.  With
+# trust-parent-bosh as well, the bundle is the parent CA, the director CA, and
+# then the operator's certificates (overlay/addons/trust-bosh-and-parent.yml).
+test_env(name => 'trust-bosh',            cloud_config => 'vsphere');
+test_env(name => 'trust-bosh-and-parent', cloud_config => 'vsphere');
+
 test_env(name => 'all-addons',            cloud_config => 'vsphere');
 test_env(name => 'all-addons-source',     cloud_config => 'aws');
 

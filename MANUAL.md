@@ -22,6 +22,7 @@ The **BOSH Genesis Kit v3** deploys a BOSH Director, either as a standalone mana
     - [External Database Options](#external-database-external-db-mysql-external-db-postgres)
     - [OCFP Reference Architecture](#ocfp-reference-architecture)
     - [Trust Parent BOSH](#trust-parent-bosh-trust-parent-bosh)
+    - [Trust BOSH](#trust-bosh-trust-bosh)
     - [Other Features](#disable-operator-access-skip-op-users)
 6. [Available Addons](#available-addons)
 7. [Examples](#examples)
@@ -1295,6 +1296,21 @@ genesis:
 ```
 
 For OCFP OCF environments, this feature is automatically enabled and uses `genesis.bosh_env` to determine the parent BOSH environment.
+
+### Trust BOSH: `trust-bosh`
+
+Adds this director's own CA certificate (`<secrets_base>ssl/ca:certificate`) to the trusted certificates list for all VMs deployed by this director, so that those VMs trust the director, its UAA, and its CredHub.
+
+- **Applicability**: Any BOSH, whether create-env or deployed by another director
+- **Auto-enabled**: For OCFP environments, where the CA is added whenever it exists in Vault
+- **Combines with `trusted_certs`**: The director CA comes first in the bundle, followed by any certificates set in `params.trusted_certs`
+- **Combines with `trust-parent-bosh`**: When both features are on, the bundle holds the parent director CA, then this director's CA, then `params.trusted_certs`
+
+```yaml
+kit:
+  features:
+    - trust-bosh
+```
 
 ## Customizing with Additional Features
 

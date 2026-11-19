@@ -1,4 +1,15 @@
---- # Add BOSH director's CA cert to trusted certificates
-params:
-  trusted_certs: (( param "Certificate(s) to trust at the VM Layer (/etc/ssl/certs/) for all VMs deployed by this director." ))
+--- # Add the director's own CA cert to the trusted certificates
+#
+# The director hands bosh-variables.trusted_ca_cert to every VM it deploys.
+# overlay/base.yml fills it from params.trusted_certs alone, so this file
+# puts the director's CA in front of the operator's own certificates, and
+# VMs deployed by this director trust it.  It reads params.trusted_certs and
+# leaves it alone, because a param that refers to itself is a cycle that
+# spruce refuses to merge.
+meta:
+  trust_bosh:
+    ca_cert:       (( vault genesis.secrets_base "ssl/ca:certificate" ))
+    trusted_certs: (( grab params.trusted_certs || "" ))
 
+bosh-variables:
+  trusted_ca_cert: (( join "\n" meta.trust_bosh.ca_cert meta.trust_bosh.trusted_certs ))
