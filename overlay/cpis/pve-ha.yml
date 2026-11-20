@@ -4,25 +4,35 @@
 # baseline files before the feature loop), so these replace? paths already
 # exist on both the director's own CPI job and the cloud_provider block.
 #
-# Register every CPI-created VM as a PVE HA resource with auto-rebalance
-# (PVE 9.2+ DLB; cluster crs must be ha=dynamic) and hard-fail create_vm
-# if the config-drive ISO pool is not shared (HA/migration safety).
+# Needs bosh-proxmox-cpi 0.10.0 or later, which moved HA control into the
+# pve.ha block and removed the pve.placement.dlb and use_ha_rules keys this
+# file used to set (the job template now fails the render when they appear).
+# hooks/check.pm fails an env that enables this feature on an older pin.
 #
-# use_ha_rules makes the CPI write a PVE HA negative-affinity rule per BOSH
-# job group. Soft anti-affinity scoring alone cannot separate same-group
-# siblings created concurrently: the job-- group tag is written by
-# set_vm_metadata after create_vm, so a sibling scored during that window
-# sees SameGroupCount=0 and the penalty never fires. The HA rule enforces
-# separation independent of that race and survives failover. Its shared-ISO
-# prerequisite is already guaranteed by require_shared_iso_for_ha below.
+# pve.ha.mode auto lets the CPI write HA state. It probes the cluster and
+# degrades with a log line when a prerequisite is missing, so a cluster
+# without crs ha=dynamic still deploys. dlb.enabled registers every eligible
+# CPI-created VM for the PVE Dynamic Load Balancer, and require_shared_iso_for_ha
+# hard-fails create_vm if the config-drive ISO pool is not shared.
+#
+# pve.ha.anti_affinity is left at its default, auto, which writes a PVE HA
+# negative-affinity rule per BOSH instance group when the cluster allows
+# rules. The rule needs pve.placement.anti_affinity.enabled, set below. Soft
+# anti-affinity scoring alone cannot separate same-group siblings created
+# concurrently: the job-- group tag is written by set_vm_metadata after
+# create_vm, so a sibling scored during that window sees SameGroupCount=0 and
+# the penalty never fires. The HA rule enforces separation independent of
+# that race and survives failover.
 - type: replace
-  path: /instance_groups/name=bosh/properties/pve/placement?
+  path: /instance_groups/name=bosh/properties/pve/ha?
   value:
+    mode: auto
     dlb:
       enabled: true
-    anti_affinity:
-      enabled: true
-      use_ha_rules: true
+
+- type: replace
+  path: /instance_groups/name=bosh/properties/pve/placement?/anti_affinity?/enabled?
+  value: true
 
 - type: replace
   path: /instance_groups/name=bosh/properties/pve/require_shared_iso_for_ha?

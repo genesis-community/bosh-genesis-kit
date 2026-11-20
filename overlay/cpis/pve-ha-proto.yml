@@ -5,10 +5,11 @@
 # path renders the same cpi.json template as the director-side CPI job, so it
 # needs the same DLB/HA registration and shared-ISO guard. Director-deployed
 # envs have no /cloud_provider key, which is why these ops cannot live in
-# pve-ha.yml.
+# pve-ha.yml. Like pve-ha.yml, this needs bosh-proxmox-cpi 0.10.0 or later.
 - type: replace
-  path: /cloud_provider/properties/pve/placement?
+  path: /cloud_provider/properties/pve/ha?
   value:
+    mode: auto
     dlb:
       enabled: true
 

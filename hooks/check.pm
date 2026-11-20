@@ -195,6 +195,28 @@ sub check_environment_parameters {
 			}
 		}
 
+		# The pve-ha-dlb feature sets the pve.ha block, which bosh-proxmox-cpi
+		# reads from 0.10.0.  An older CPI's job spec declares no pve.ha
+		# properties, so BOSH drops them at render and the director registers
+		# nothing for HA or the DLB, with no error to show for it.  An env
+		# without a pin deploys the kit's default release.  A +dev build gets
+		# the warning above instead, since its number can't be compared.  The
+		# feature loads its files only on the ocfp path, so elsewhere it is a
+		# no-op and needs no particular CPI.
+		if ($self->is_ocfp && $self->env->has_feature('pve-ha-dlb')) {
+			my $pinned = defined($cpi_version) && $cpi_version ne '';
+			my $effective = $pinned ? $cpi_version : $self->default_pve_cpi_release_version;
+			if (defined($effective) && $effective !~ /\+/ && !new_enough($effective, '0.10.0')) {
+				push @failures,
+					"the #C{pve-ha-dlb} feature needs bosh-proxmox-cpi 0.10.0 or later, but ".
+					"this env deploys #R{$effective}".($pinned ? "" : ", the kit's default release").".  ".
+					"Older CPIs don't know the pve.ha properties the feature sets, so the ".
+					"director would register no VM for HA or the DLB.  Set ".
+					"params.pve_cpi_release_version, params.pve_cpi_release_sha1, and ".
+					"params.pve_cpi_release_url together to a newer release, or drop the feature.";
+			}
+		}
+
 		my @inline = $self->inline_pve_credential_problems;
 		push @failures,
 			"bosh-configs.director-cpi.cpis is uploaded as it resolves, without ".
@@ -211,6 +233,24 @@ sub check_environment_parameters {
 		return $self->check_result('environment');
 	}
 	return 1;
+}
+
+# }}}
+# default_pve_cpi_release_version - the CPI version an env without a pin deploys {{{
+#
+# This is the bosh-proxmox-cpi version the kit deploys when an env sets no
+# pin.  It reads overlay/cpis/pve.yml, which ocfp/pve/base.yml must match,
+# so the check can't drift from the default the merge uses.  It returns
+# undef when the file can't be read.
+sub default_pve_cpi_release_version {
+	my ($self) = @_;
+	my $file = $self->env->kit->path('overlay/cpis/pve.yml');
+	open(my $fh, '<', $file) or return undef;
+	local $/;
+	my $yaml = <$fh>;
+	close($fh);
+	return $1 if $yaml =~ /^\s*pve_cpi_release_version:\s*["']?([^"'\s]+)/m;
+	return undef;
 }
 
 # }}}
@@ -239,6 +279,7 @@ sub check_environment_parameters {
 my $VAULT_CALL = qr/^\(\(\s*vault(?:\s+"(?:[^"\\]|\\.)*")+\s*\)\)$/;
 my $ABSOLUTE_REFERENCE = qr/^\(\(\/[^()\s]+\)\)$/;
 my $EXPRESSION = qr/\(\(.*\)\)/s;
+
 
 sub inline_pve_credential_problems {
 	my ($self) = @_;

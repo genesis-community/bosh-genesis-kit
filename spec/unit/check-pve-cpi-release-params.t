@@ -37,6 +37,11 @@
 #       such as (( grab params.pve_api_token )), would store the credential
 #       in plaintext.  The check reads the unevaluated env, because the
 #       evaluated one holds the literal token even for a valid (( vault )).
+#   (f) the pve-ha-dlb feature on a CPI older than 0.10.0 fails, because an
+#       older job spec has no pve.ha properties and BOSH drops them without
+#       an error.  An env without a pin is judged by the kit's default
+#       release, read from overlay/cpis/pve.yml.  The feature loads its files
+#       only on the ocfp path, so a plain pve env with it passes on any pin.
 use strict;
 use warnings;
 use FindBin;
@@ -60,7 +65,7 @@ package Test::FakeEnv;
 # reads the wrong view fails the vault-expression cases below.
 sub new {
 	my ($class, %opts) = @_;
-	return bless { data => $opts{data} // {}, raw => $opts{raw} // {} }, $class;
+	return bless { data => $opts{data} // {}, raw => $opts{raw} // {}, features => $opts{features} // [] }, $class;
 }
 
 sub kit { return Test::FakeKit->new }
@@ -80,7 +85,7 @@ sub _walk {
 	return $node;
 }
 
-sub has_feature { return 0 }
+sub has_feature { my ($self, $feature) = @_; return scalar grep { $_ eq $feature } @{ $self->{features} } }
 
 package Test::FakeCheck;
 
@@ -93,7 +98,7 @@ our @ISA = ('Genesis::Hook::Check::BOSH');
 sub new {
 	my ($class, %opts) = @_;
 	return bless {
-		env     => Test::FakeEnv->new(data => $opts{data}, raw => $opts{raw}),
+		env     => Test::FakeEnv->new(data => $opts{data}, raw => $opts{raw}, features => $opts{features}),
 		iaas    => $opts{iaas},
 		is_ocfp => $opts{is_ocfp} // 0,
 		results => [],
@@ -298,6 +303,78 @@ for my $case (
 	my ($ok, $msg) = inline_check([{ name => 'pve-az1', properties => { pve => { %HOST } } }]);
 	ok(!$ok, 'an inline entry without a type fails the check');
 	like($msg, qr/type/, 'and the message names the type');
+}
+
+# (f) pve-ha-dlb needs bosh-proxmox-cpi 0.10.0 or later.
+for my $version (qw/0.9.5 0.9.4/) {
+	my $check = Test::FakeCheck->new(
+		iaas     => 'pve',
+		is_ocfp  => 1,
+		features => ['pve-ha-dlb'],
+		data     => { params => { pve_cpi_release_version => $version } },
+	);
+	ok(!$check->check_environment_parameters(), "pve-ha-dlb pinned to bosh-proxmox-cpi $version fails");
+	my ($result) = grep { $_->{status} eq 'failed' } $check->results;
+	like($result ? $result->{msg} : '', qr/pve-ha-dlb/, "and the message for $version names the feature");
+	like($result ? $result->{msg} : '', qr/0\.10\.0/, "and names 0.10.0");
+	like($result ? $result->{msg} : '', qr/\Q$version\E/, "and names the pinned $version");
+}
+
+for my $version (qw/0.10.0 0.10.3 0.11.1/) {
+	my $check = Test::FakeCheck->new(
+		iaas     => 'pve',
+		is_ocfp  => 1,
+		features => ['pve-ha-dlb'],
+		data     => { params => { pve_cpi_release_version => $version } },
+	);
+	ok($check->check_environment_parameters(), "pve-ha-dlb pinned to bosh-proxmox-cpi $version passes");
+	is(scalar(grep { $_->{status} ne 'ok' } $check->results), 0, "with nothing reported for $version");
+}
+
+{
+	my $check = Test::FakeCheck->new(
+		iaas     => 'pve',
+		is_ocfp  => 1,
+		features => ['pve-ha-dlb'],
+		data     => { params => { pve_cpi_release_version => '0+dev.1' } },
+	);
+	ok($check->check_environment_parameters(), 'pve-ha-dlb on a +dev build passes');
+	is(scalar(grep { $_->{status} eq 'failed' } $check->results), 0, 'with no failure, only the +dev warning');
+}
+
+{
+	my $default = Test::FakeCheck->new(iaas => 'pve')->default_pve_cpi_release_version;
+	like($default // '', qr/^\d+\.\d+\.\d+$/, 'the kit default version is read from overlay/cpis/pve.yml');
+
+	my ($major, $minor) = split /\./, $default // '0.0.0';
+	my $default_is_old = $major == 0 && $minor < 10;
+	my $check = Test::FakeCheck->new(iaas => 'pve', is_ocfp => 1, features => ['pve-ha-dlb'], data => { params => {} });
+	my $ok = $check->check_environment_parameters();
+	if ($default_is_old) {
+		ok(!$ok, "pve-ha-dlb without a pin fails on the kit default $default");
+		my ($result) = grep { $_->{status} eq 'failed' } $check->results;
+		like($result ? $result->{msg} : '', qr/\Q$default\E.*default release/s,
+			'and the message names the default release');
+	} else {
+		ok($ok, "pve-ha-dlb without a pin passes on the kit default $default");
+	}
+}
+
+{
+	my $check = Test::FakeCheck->new(
+		iaas => 'pve',
+		data => { params => { pve_cpi_release_version => '0.9.5' } },
+	);
+	ok($check->check_environment_parameters(), 'an env without pve-ha-dlb still passes on 0.9.5');
+}
+
+{
+	my $check = Test::FakeCheck->new(
+		iaas     => 'pve',
+		features => ['pve-ha-dlb'],
+		data     => { params => { pve_cpi_release_version => '0.9.5' } },
+	);
+	ok($check->check_environment_parameters(), 'a plain pve env with pve-ha-dlb, where the feature is a no-op, passes on 0.9.5');
 }
 
 done_testing;

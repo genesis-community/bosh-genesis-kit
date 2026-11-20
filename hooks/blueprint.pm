@@ -465,9 +465,11 @@ sub perform {
 				# CPI-created VM (director + cloud_provider) as a PVE HA
 				# resource with auto-rebalance and hard-fails create_vm if the
 				# config-drive ISO pool is not shared storage. Requires PVE
-				# 9.2+ with cluster crs=ha=dynamic. Must load after the IaaS
-				# baseline overlay/cpis/pve-base.yml, which is guaranteed by
-				# blueprint.pm processing the IaaS block before this feature loop.
+				# 9.2+ with cluster crs=ha=dynamic, and bosh-proxmox-cpi
+				# 0.10.0+ for the pve.ha block (hooks/check.pm enforces the
+				# pin). Must load after the IaaS baseline
+				# overlay/cpis/pve-base.yml, which is guaranteed by blueprint.pm
+				# processing the IaaS block before this feature loop.
 				# The cloud_provider ops are proto-only (director-deployed envs
 				# have no /cloud_provider key), so they live in a separate file
 				# gated on create-env.
