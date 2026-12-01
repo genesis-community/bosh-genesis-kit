@@ -108,6 +108,29 @@ subtest 'whatever a value holds, the shell holds the same' => sub {
 	is(held($out, 'BOSH_ENVIRONMENT'),   $awkward{url},              'a URL with a query in it');
 };
 
+# CREDHUB_CA_CERT is ca_cert followed by credhub_ca_cert, and the two were
+# joined with nothing between them.  A ca_cert with no final newline, as one
+# edited by hand to add a chain can have, left
+#
+#   -----END CERTIFICATE----------BEGIN CERTIFICATE-----
+#
+# on one line, and the credhub CLI then takes neither certificate around it.
+subtest 'the CredHub CA bundle keeps its parts on lines of their own' => sub {
+	plan tests => 5;
+	my $bundle = sub {
+		my $out = printed({%EXODUS, @_}, credhub => 1);
+		return held($out, 'CREDHUB_CA_CERT');
+	};
+	is($bundle->(ca_cert => $BOSH), "$BOSH\n$CREDHUB\n",
+		'a director CA with no final newline is given one');
+	is($bundle->(ca_cert => "$BOSH\n\n$CHAIN"), "$BOSH\n$CHAIN\n$CREDHUB\n",
+		'and so is one edited to add a chain after a blank line');
+	is($bundle->(ca_cert => "\n$BOSH\n \t\n$CHAIN\n\n", credhub_ca_cert => "$CREDHUB\n\n"), "$BOSH\n$CHAIN\n$CREDHUB\n",
+		'blank and whitespace-only lines are left out, wherever they are');
+	is($bundle->(ca_cert => undef), "$CREDHUB\n", 'a record with no director CA gives CredHub\'s alone');
+	is($bundle->(ca_cert => undef, credhub_ca_cert => undef), '', 'and one with neither gives an empty value');
+};
+
 subtest 'only what was asked for is printed' => sub {
 	plan tests => 4;
 	my $bosh = printed({%EXODUS}, bosh => 1);

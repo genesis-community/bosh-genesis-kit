@@ -88,7 +88,7 @@ sub perform {
     push @output, sprintf('export CREDHUB_CLIENT=%s', _shell_quote($exodus_data->{credhub_username} || ''));
     push @output, sprintf('export CREDHUB_SECRET=%s', _shell_quote($exodus_data->{credhub_password} || ''));
 
-    my $ca_cert = ($exodus_data->{ca_cert} || '') . ($exodus_data->{credhub_ca_cert} || '');
+    my $ca_cert = _ca_bundle($exodus_data->{ca_cert}, $exodus_data->{credhub_ca_cert});
     push @output, sprintf('export CREDHUB_CA_CERT=%s', _shell_quote($ca_cert));
   }
 
@@ -129,6 +129,15 @@ sub perform {
   print join("\n", @output), "\n";
 
   return $self->done();
+}
+
+# Join CA certificates into one bundle the credhub CLI reads whole.  Each
+# part is given exactly one final newline, since a part without one would
+# put its last line and the next part's first on one line, and the CLI then
+# takes neither certificate.  Blank lines are left out.
+sub _ca_bundle {
+  my $bundle = join('', map {s/\s*\z/\n/r} grep {defined($_) && /\S/} @_);
+  return $bundle =~ s/^[ \t\r]*\n//mgr;
 }
 
 # Quote a string so a shell that evaluates it holds the same bytes.  Inside
