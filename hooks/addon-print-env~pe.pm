@@ -9,8 +9,6 @@ use parent qw(Genesis::Hook::Addon);
 
 # Import required functions
 use Genesis qw/bail info/;
-# TODO: Can we use JSON::PP here???
-use JSON::PP;
 
 sub init {
   my $class = shift;
@@ -79,7 +77,7 @@ sub perform {
   # BOSH environment variables
   if ($options{bosh}) {
     push @output, sprintf('export BOSH_ENVIRONMENT=%s', _shell_quote($exodus_data->{url} || ''));
-    push @output, sprintf('export BOSH_CA_CERT="$(echo -e %s)"', _shell_quote($exodus_data->{ca_cert} || ''));
+    push @output, sprintf('export BOSH_CA_CERT=%s', _shell_quote($exodus_data->{ca_cert} || ''));
     push @output, sprintf('export BOSH_CLIENT=%s', _shell_quote($exodus_data->{admin_username} || ''));
     push @output, sprintf('export BOSH_CLIENT_SECRET=%s', _shell_quote($exodus_data->{admin_password} || ''));
   }
@@ -91,7 +89,7 @@ sub perform {
     push @output, sprintf('export CREDHUB_SECRET=%s', _shell_quote($exodus_data->{credhub_password} || ''));
 
     my $ca_cert = ($exodus_data->{ca_cert} || '') . ($exodus_data->{credhub_ca_cert} || '');
-    push @output, sprintf('export CREDHUB_CA_CERT="$(echo -e %s)"', _shell_quote($ca_cert));
+    push @output, sprintf('export CREDHUB_CA_CERT=%s', _shell_quote($ca_cert));
   }
 
   # SSH key and proxy setup
@@ -133,14 +131,13 @@ sub perform {
   return $self->done();
 }
 
-# Helper function to properly quote a string for shell
+# Quote a string so a shell that evaluates it holds the same bytes.  Inside
+# single quotes a shell acts on nothing, newlines included, so the only
+# character to deal with is the single quote itself.
 sub _shell_quote {
   my ($string) = @_;
-  # Use JSON encoding which ensures proper escaping for shell
-  my $json = JSON::PP::encode_json($string);
-  # Remove the surrounding quotes that JSON adds
-  $json =~ s/^"(.*)"$/$1/;
-  return $json;
+  $string =~ s/'/'\\''/g;
+  return "'$string'";
 }
 
 1;
