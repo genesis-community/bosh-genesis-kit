@@ -961,8 +961,9 @@ sub _pin_retry_command {
 # and '1.latest' are not.  A create-env BOSH declares its own stemcell under
 # resource_pools as a URL and sha1, which on PVE come from the stemcell_url
 # and stemcell_sha1 params through bosh-variables, and on other IaaSes from
-# the kit's bosh-deployment defaults.  That stemcell is always a pin, since
-# it is the exact artifact the director runs.
+# the kit's bosh-deployment defaults.  That stemcell is a pin, since it is
+# the exact artifact the director runs, unless it is a bosh.io download URL
+# with no ?v=, which serves whatever stemcell is newest.
 sub _pinned_stemcells {
 	my ($self) = @_;
 	my $env = $self->env;
@@ -990,6 +991,11 @@ sub _pinned_stemcells {
 		my $sha1 = $self->_bosh_variable($stemcell->{sha1});
 		next unless defined $url && !ref($url) && length($url) && $url !~ /\(\(/;
 		next if $seen{$url}++;
+		if (_unversioned_bosh_io_url($url)) {
+			push @loose, sprintf("%s from bosh.io, whose URL names no version",
+				$url =~ m{/(bosh-[^/?#]+)} ? $1 : $url);
+			next;
+		}
 		push @pins, {
 			url    => $url,
 			((defined $sha1 && !ref($sha1) && length($sha1) && $sha1 !~ /\(\(/) ? (sha1 => $sha1) : ()),
@@ -1025,20 +1031,47 @@ sub _os_of {
 # }}}
 # _parse_stemcell_url - The name, os, and version a stemcell URL carries {{{
 #
-# Reads the two URL shapes stemcells are published under: a tarball named
-# [light-]bosh-stemcell-<version>-<infrastructure>-<os>[-go_agent].tgz, and
-# a bosh.io download such as .../stemcells/<name>?v=<version>.  Returns an
-# empty list when the URL has neither shape.
+# Reads the shapes stemcells are published and saved under:
+#
+#   [light-]bosh-stemcell-<version>-<infrastructure>-<os>[-<suffix>].tgz,
+#     where the suffix is go_agent, or a variant such as raw or rosetta
+#   stemcell-bosh-<infrastructure>-<os>[-go_agent]-<version>.tgz, the name
+#     a downloaded stemcell is often saved under
+#   a bosh.io download, .../stemcells/<name>?v=<version>
+#
+# The name is returned only where the URL gives it for certain, since it is
+# passed to bosh upload-stemcell, which skips the upload when the director
+# has a stemcell by that name and version.  The file name of a variant
+# doesn't settle the name of the stemcell inside it, so for a variant the
+# name is left out.  Returns an empty list when the URL has none of these
+# shapes.
 sub _parse_stemcell_url {
 	my ($url) = @_;
 	my $os = qr/ubuntu-[a-z]+|windows\d+[a-z0-9]*/;
-	if ($url =~ m{(?:^|/)(?:light-)?bosh-stemcell-(\d+(?:\.\d+)*)-(.+?)-($os)(-go_agent)?\.tgz(?:[?#].*)?$}) {
-		return (version => $1, os => $3, name => "bosh-$2-$3".($4 // ''));
+	my $tail = qr/\.tgz(?:[?#].*)?$/;
+	if ($url =~ m{(?:^|/)(?:light-)?bosh-stemcell-(\d+(?:\.\d+)*)-(.+?)-($os)(?:-([a-z][a-z0-9_]*))?$tail}) {
+		my ($version, $infra, $os, $suffix) = ($1, $2, $3, $4);
+		return (version => $version, os => $os) if defined $suffix && $suffix ne 'go_agent';
+		return (version => $version, os => $os, name => "bosh-$infra-$os".(defined $suffix ? "-$suffix" : ''));
+	}
+	if ($url =~ m{(?:^|/)stemcell-(bosh-.+?-($os)(?:-go_agent)?)-(\d+(?:\.\d+)*)$tail}) {
+		return (version => $3, os => $2, name => $1);
 	}
 	if ($url =~ m{/(bosh-[^/?]+?-($os)(?:-go_agent)?)/?\?(?:[^#]*&)?v=(\d+(?:\.\d+)*)(?:[&#]|$)}) {
 		return (version => $3, os => $2, name => $1);
 	}
 	return ();
+}
+
+# }}}
+# _unversioned_bosh_io_url - Whether a URL is a bosh.io download of no exact version {{{
+#
+# bosh.io serves its newest stemcell for a download URL without ?v=, so
+# such a URL pins nothing, like a version of 'latest'.
+sub _unversioned_bosh_io_url {
+	my ($url) = @_;
+	return 0 unless $url =~ m{^https?://(?:www\.)?bosh\.io/d/};
+	return $url !~ m{[?&]v=\d+(?:\.\d+)*(?:[&#]|$)};
 }
 
 # }}}

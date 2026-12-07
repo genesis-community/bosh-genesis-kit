@@ -36,6 +36,11 @@
 #   (l) without a pin, only a stemcell registered for every CPI counts as
 #       present, so a director that holds only stranded stemcells gets the
 #       newest one bosh.io lists.
+#   (m) the os and version are read from every stemcell URL and file name
+#       shape, including suffixes after the os such as -raw.
+#   (n) a URL the step cannot read, a file:// URL, and a local path are
+#       uploaded as they are.
+#   (o) a bosh.io URL with no ?v= pins no version, and the output says so.
 use strict;
 use warnings;
 use FindBin;
@@ -530,6 +535,77 @@ subtest '(l) without a pin, only a stemcell on every CPI counts as present' => s
 	($hook, $bosh) = stemcell_hook(manifest => {}, bosh => {bosh_io => []});
 	($result, $out) = capture(sub { $hook->upload_stemcells });
 	ok(defined($result) && !$result, 'the step fails when bosh.io lists nothing to upload');
+};
+
+subtest '(m) stemcell URL and file name shapes' => sub {
+	my $parse = \&Genesis::Hook::PostDeploy::BOSH::_parse_stemcell_url;
+	my %cases = (
+		'https://storage.googleapis.com/bosh-core-stemcells/1.688/bosh-stemcell-1.688-openstack-kvm-ubuntu-noble.tgz'
+			=> {version => '1.688', os => 'ubuntu-noble', name => 'bosh-openstack-kvm-ubuntu-noble'},
+		'https://storage.googleapis.com/bosh-aws-light-stemcells/1.688/light-bosh-stemcell-1.688-aws-xen-hvm-ubuntu-noble.tgz'
+			=> {version => '1.688', os => 'ubuntu-noble', name => 'bosh-aws-xen-hvm-ubuntu-noble'},
+		'https://x.example/bosh-stemcell-621.94-vsphere-esxi-ubuntu-jammy-go_agent.tgz'
+			=> {version => '621.94', os => 'ubuntu-jammy', name => 'bosh-vsphere-esxi-ubuntu-jammy-go_agent'},
+		'https://x.example/bosh-stemcell-1.688-openstack-kvm-ubuntu-noble.tgz?X-Amz-Signature=abc'
+			=> {version => '1.688', os => 'ubuntu-noble', name => 'bosh-openstack-kvm-ubuntu-noble'},
+		'https://storage.googleapis.com/bosh-core-stemcells/1.688/bosh-stemcell-1.688-openstack-kvm-ubuntu-noble-raw.tgz'
+			=> {version => '1.688', os => 'ubuntu-noble'},
+		'https://storage.googleapis.com/bosh-core-stemcells/0.149/bosh-stemcell-0.149-warden-boshlite-ubuntu-resolute-rosetta.tgz'
+			=> {version => '0.149', os => 'ubuntu-resolute'},
+		'file:///home/ubuntu/stemcell-bosh-openstack-kvm-ubuntu-noble-1.383.tgz'
+			=> {version => '1.383', os => 'ubuntu-noble', name => 'bosh-openstack-kvm-ubuntu-noble'},
+		'/home/ubuntu/bosh-stemcell-1.383-openstack-kvm-ubuntu-noble.tgz'
+			=> {version => '1.383', os => 'ubuntu-noble', name => 'bosh-openstack-kvm-ubuntu-noble'},
+		'https://bosh.io/d/stemcells/bosh-openstack-kvm-ubuntu-noble?v=1.562'
+			=> {version => '1.562', os => 'ubuntu-noble', name => 'bosh-openstack-kvm-ubuntu-noble'},
+		'https://bosh.io/d/stemcells/bosh-vsphere-esxi-ubuntu-jammy-go_agent?v=1.1017'
+			=> {version => '1.1017', os => 'ubuntu-jammy', name => 'bosh-vsphere-esxi-ubuntu-jammy-go_agent'},
+		'https://bosh.io/d/stemcells/bosh-openstack-kvm-ubuntu-noble' => {},
+		'https://stemcells.example/custom.tgz' => {},
+	);
+	for my $url (sort keys %cases) {
+		is_deeply({$parse->($url)}, $cases{$url}, "parses $url");
+	}
+};
+
+subtest '(n) unreadable, file://, and local stemcell URLs' => sub {
+	my $custom = 'https://stemcells.example/custom.tgz';
+	my ($hook, $bosh) = stemcell_hook(create_env => 1, manifest => {
+		resource_pools => [{stemcell => {url => $custom, sha1 => $PVE_SHA1}}],
+	}, bosh => {on_director => {'ubuntu-noble@1.647' => ['<default>']}});
+	my ($result, $out) = capture(sub { $hook->upload_stemcells });
+	ok($result, 'a URL the step cannot read is still a pin');
+	is_deeply($bosh->{executed}, [['upload-stemcell', '--sha1', $PVE_SHA1, $custom]],
+		'it is uploaded with its sha1, and the director decides whether it has it');
+
+	for my $url ('file:///home/ubuntu/stemcell-bosh-openstack-kvm-ubuntu-noble-1.383.tgz',
+	             '/home/ubuntu/bosh-stemcell-1.383-openstack-kvm-ubuntu-noble.tgz') {
+		($hook, $bosh) = stemcell_hook(create_env => 1, manifest => {
+			resource_pools => [{stemcell => {url => $url, sha1 => $PVE_SHA1}}],
+		});
+		($result, $out) = capture(sub { $hook->upload_stemcells });
+		ok($result, "$url is a pin");
+		is_deeply($bosh->{executed}, [['upload-stemcell', '/home/ubuntu/'.($url =~ s{.*/}{}r)]],
+			'it is uploaded from where genesis runs, without --sha1');
+		like(flat($out), qr/ubuntu-noble\@1\.383/, 'the output names the os and version the file carries');
+	}
+
+	($hook, $bosh) = stemcell_hook(create_env => 1, manifest => {
+		resource_pools => [{stemcell => {url => 'file:///home/ubuntu/stemcell-bosh-openstack-kvm-ubuntu-noble-1.383.tgz'}}],
+	}, bosh => {on_director => {'ubuntu-noble@1.383' => ['<default>']}});
+	capture(sub { $hook->upload_stemcells });
+	is_deeply($bosh->{executed}, [], 'a file whose version is already on the director is not uploaded again');
+};
+
+subtest '(o) a bosh.io URL with no ?v= pins no version' => sub {
+	my ($hook, $bosh) = stemcell_hook(create_env => 1, manifest => {
+		resource_pools => [{stemcell => {url => 'https://bosh.io/d/stemcells/bosh-openstack-kvm-ubuntu-noble'}}],
+	}, bosh => {bosh_io => ['1.715', '1.647']});
+	my ($result, $out) = capture(sub { $hook->upload_stemcells });
+	is_deeply($bosh->{executed}, [], 'the URL is not uploaded as a pin');
+	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.715'], 'the step treats the environment as unpinned');
+	like(flat($out), qr/pins no stemcell version \(.*bosh-openstack-kvm-ubuntu-noble.*no version/,
+		'the output says the URL names no version');
 };
 
 done_testing;
