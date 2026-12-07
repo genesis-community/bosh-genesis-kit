@@ -800,7 +800,8 @@ sub _pinned_stemcells {
 	for my $pool (ref($pools) eq 'ARRAY' ? @$pools : ()) {
 		my $stemcell = ref($pool) eq 'HASH' ? $pool->{stemcell} : undef;
 		next unless ref($stemcell) eq 'HASH';
-		my ($url, $sha1) = map {$self->_bosh_variable($_)} @{$stemcell}{qw/url sha1/};
+		my $url  = $self->_bosh_variable($stemcell->{url});
+		my $sha1 = $self->_bosh_variable($stemcell->{sha1});
 		next unless defined $url && !ref($url) && length($url) && $url !~ /\(\(/;
 		next if $seen{$url}++;
 		push @pins, {
@@ -815,11 +816,16 @@ sub _pinned_stemcells {
 
 # }}}
 # _bosh_variable - Resolve a ((name)) reference from the manifest's bosh-variables {{{
+#
+# Always returns one value.  manifest_lookup returns the key it found
+# alongside the value in list context, so the lookup is forced to scalar
+# context, or a caller that maps over several references would read the
+# key name as the next value.
 sub _bosh_variable {
 	my ($self, $value) = @_;
 	return $value unless defined $value && !ref($value)
 		&& $value =~ /^\(\(\s*([^()\s]+)\s*\)\)$/;
-	return $self->env->manifest_lookup("bosh-variables.$1", undef);
+	return scalar $self->env->manifest_lookup("bosh-variables.$1", undef);
 }
 
 # }}}

@@ -109,8 +109,19 @@ sub _dig {
 	return $data;
 }
 
-sub manifest_lookup        { my ($s, $k, $d) = @_; return _dig($s->{manifest}, $k, $d) }
-sub lookup                 { my ($s, $k, $d) = @_; return _dig($s->{params}, $k, $d) }
+# Genesis' manifest_lookup and lookup return struct_lookup's result, which
+# is ($value, $key) in list context, so these do the same.  A caller that
+# uses one in list context, such as inside a map, gets the key name too.
+sub manifest_lookup {
+	my ($s, $k, $d) = @_;
+	my $v = _dig($s->{manifest}, $k, $d);
+	return wantarray ? ($v, $k) : $v;
+}
+sub lookup {
+	my ($s, $k, $d) = @_;
+	my $v = _dig($s->{params}, $k, $d);
+	return wantarray ? ($v, $k) : $v;
+}
 sub get_target_bosh        { return $_[0]{bosh} }
 sub notify                 { return 1 }
 sub iaas                   { return 'pve' }
