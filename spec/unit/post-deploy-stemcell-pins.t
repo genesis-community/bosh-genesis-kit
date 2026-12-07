@@ -25,6 +25,11 @@
 #   (g) an environment that pins nothing keeps the previous behavior and
 #       says so.
 #   (h) a version of 'latest' is not a pin, and the output says so.
+#   (i) a blocked stemcell step is retried with a deploy, never with the
+#       upload-stemcells addon, which has no cpi-config guard and can
+#       upload the newest stemcell.
+#   (j) a failed pinned upload names the exact command that retries it,
+#       and the summary carries that command.
 use strict;
 use warnings;
 use FindBin;
@@ -94,9 +99,10 @@ package Test::FakeEnv;
 sub new {
 	my ($class, %o) = @_;
 	return bless {
-		manifest => $o{manifest} // {},
-		params   => $o{params} // {},
-		bosh     => $o{bosh},
+		manifest   => $o{manifest} // {},
+		params     => $o{params} // {},
+		bosh       => $o{bosh},
+		create_env => $o{create_env} // 0,
 	}, $class;
 }
 
@@ -125,7 +131,7 @@ sub lookup {
 sub get_target_bosh        { return $_[0]{bosh} }
 sub notify                 { return 1 }
 sub iaas                   { return 'pve' }
-sub use_create_env         { return 0 }
+sub use_create_env         { return $_[0]{create_env} }
 sub get_call_path_with_env { return 'genesis test-env' }
 sub has_feature            { return 0 }
 sub name                   { return 'test-env' }
@@ -171,6 +177,25 @@ sub _upload_dns_runtime_config     { return $_[0]->_step('dns_runtime_config') }
 sub upload_stemcells               { return $_[0]->_step('stemcells') }
 sub step_before_cpi                { return $_[0]->_step('before_cpi') }
 
+package Test::RetryHook;
+
+our @ISA = ('Test::StepsHook');
+
+# The stemcell step fails and names the commands that retry it.
+sub new {
+	my ($class, %o) = @_;
+	my $self = Test::StepsHook::new($class);
+	$self->{retries} = $o{retries};
+	return $self;
+}
+
+sub upload_stemcells {
+	my ($self) = @_;
+	$self->_step('stemcells');
+	$self->{step_retries} = [@{$self->{retries}}];
+	return 0;
+}
+
 package main;
 
 my $fell_back = 0;
@@ -200,10 +225,15 @@ sub capture {
 	return ($result, $captured =~ s/\e\[[0-9;]*m//gr);
 }
 
+# flat joins the output into one line, since Genesis wraps long lines and
+# a command can be split across two of them.
+sub flat { return $_[0] =~ s/\s+/ /gr }
+
 sub stemcell_hook {
 	my (%o) = @_;
 	my $bosh = Test::FakeBosh->new(%{$o{bosh} // {}});
-	my $env  = Test::FakeEnv->new(manifest => $o{manifest}, params => $o{params}, bosh => $bosh);
+	my $env  = Test::FakeEnv->new(manifest => $o{manifest}, params => $o{params}, bosh => $bosh,
+		create_env => $o{create_env});
 	return (Test::StemcellHook->new(env => $env), $bosh);
 }
 
@@ -227,7 +257,8 @@ subtest '(a) a failed cpi-config step blocks the stemcell upload' => sub {
 	ok(defined($result) && !$result, 'the hook reports failure');
 	like($out, qr/stemcell upload.*blocked by cpi-config upload/s, 'the skip names the step that blocked it');
 	like($out, qr/default CPI/, 'the operator is told why the stemcell has to wait for the cpi config');
-	like($out, qr/do upload-stemcells/, 'the skip names how to finish the step by hand');
+	like(flat($out), qr/stemcell upload - not run \(blocked by cpi-config upload\); once fixed, genesis test-env deploy/,
+		'the skip names how to finish the step');
 };
 
 subtest '(b) a skipped cpi-config step blocks the stemcell upload too' => sub {
@@ -365,6 +396,48 @@ subtest "(h) a version of 'latest' is not a pin" => sub {
 	is($fell_back, 0, 'one pinned os is enough to skip the previous behavior');
 	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.647'], 'only the pinned os is uploaded');
 	like($out, qr/ubuntu-jammy/, 'the os without a pin is named in the output');
+};
+
+subtest '(i) a blocked stemcell step is retried with a deploy' => sub {
+	my $hook = Test::StepsHook->new(outcomes => {cpi_config => 0});
+	my ($result, $out) = capture(sub { $hook->perform });
+
+	like(flat($out), qr/stemcell upload - not run.*?once fixed, genesis test-env deploy\b/,
+		'the retry is a deploy, which uploads the cpi config before the stemcell');
+	unlike($out, qr/upload-stemcells/,
+		'the upload-stemcells addon is not suggested anywhere, since it would upload without the cpi config');
+};
+
+subtest '(j) a failed pinned upload names the exact retry command' => sub {
+	my ($hook, $bosh) = stemcell_hook(
+		manifest => $DIRECTOR_DEPLOYED,
+		bosh     => {bosh_io => ['1.715', '1.647'], rc => 1},
+	);
+	my ($result, $out) = capture(sub { $hook->upload_stemcells });
+	ok(defined($result) && !$result, 'the step fails');
+	like(flat($out), qr/genesis test-env do upload-stemcells ubuntu-noble\@1\.647/,
+		'a version pin is retried with the addon and that exact version');
+	is_deeply($hook->{step_retries}, ['genesis test-env do upload-stemcells ubuntu-noble@1.647'],
+		'the step hands the exact command to the summary');
+
+	($hook, $bosh) = stemcell_hook(manifest => $CREATE_ENV, create_env => 1, bosh => {rc => 1});
+	($result, $out) = capture(sub { $hook->upload_stemcells });
+	ok(defined($result) && !$result, 'a URL upload that returns non-zero fails the step');
+	my $cmd = "genesis test-env bosh upload-stemcell --sha1 $PVE_SHA1 $PVE_URL";
+	like(flat($out), qr/\Q$cmd\E/, 'a URL pin is retried with its URL and sha1');
+	is_deeply($hook->{step_retries}, [$cmd], 'the step hands that command to the summary');
+
+	($hook, $bosh) = stemcell_hook(manifest => $CREATE_ENV, bosh => {rc => 1});
+	capture(sub { $hook->upload_stemcells });
+	like($hook->{step_retries}[0], qr/^genesis test-env bosh --self upload-stemcell /,
+		'a director deployed by another director is targeted with --self');
+
+	my $steps = Test::RetryHook->new(retries => [$cmd]);
+	($result, $out) = capture(sub { $steps->perform });
+	like(flat($out), qr/stemcell upload - retry with \Q$cmd\E/,
+		'the summary gives the command the step named');
+	unlike($out, qr/retry with\s+genesis test-env do upload-stemcells\s*$/m,
+		'and not the generic addon retry');
 };
 
 done_testing;

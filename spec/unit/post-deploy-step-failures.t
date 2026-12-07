@@ -212,7 +212,9 @@ subtest 'every failed step is named with its retry command' => sub {
 	ok(!$result, 'perform() reports failure');
 	like($out, qr/cpi-config/,        'the cpi-config step is named');
 	like($out, qr/rc dns/,            'the dns runtime-config retry is named');
-	like($out, qr/upload-stemcells/,  'the stemcell retry is named');
+	like($out =~ s/\e\[[0-9;]*m//gr =~ s/\s+/ /gr,
+		qr/stemcell upload - not run \(blocked by cpi-config upload\); once fixed, genesis test-env deploy/,
+		'the stemcell upload, blocked by the cpi config, is retried with a deploy');
 	like($out, qr/deployment(?:\s+\w+)*\s+succeeded/i,
 		'the operator is told the deployment itself succeeded');
 };

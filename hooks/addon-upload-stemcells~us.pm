@@ -121,9 +121,8 @@ sub perform {
 		$env->notify({pending => 1}, "validating stemcell versions...");
 		for my $version (@versions) {
 			info({pending => 1}, ".");
-			if ($version =~ m#^(?:(.*@))?(latest|\d+.\d+)$#) {
-				my $os = $1 || $options{os};
-				my $v = $2;
+			if (my ($named_os, $v) = _parse_stemcell_arg($version)) {
+				my $os = $named_os // $options{os};
 				$available_for->{$os} = $bosh->available_stemcells(
 					iaas => ($self->env->iaas eq 'stackit' ? 'openstack' : $self->env->iaas),
 					os => $os,
@@ -191,5 +190,18 @@ sub perform {
   $self->done(0);
 }
 
+# _parse_stemcell_arg - split an [<os>@]<version> argument {{{
+#
+# Returns the os and the version an argument names, with the os undef when
+# it names none, so the default os applies.  The version is 'latest' or an
+# exact version number.  Returns an empty list for anything else, which the
+# caller treats as a file.
+sub _parse_stemcell_arg {
+	my ($arg) = @_;
+	return () unless defined $arg && $arg =~ m#^(?:(.*)@)?(latest|\d+(?:\.\d+)+)$#;
+	return (($1 // '') eq '' ? undef : $1, $2);
+}
+
+# }}}
 1;
 # vim: set ts=2 sw=2 sts=2 noet fdm=marker foldlevel=1:

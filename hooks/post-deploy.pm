@@ -76,7 +76,8 @@ sub _upload_dns_runtime_config {
 
 # _post_deploy_steps - the post-deployment steps, in execution order {{{
 #
-# Each step is a hashref: {id, label, method, retry, causes, needs, blocked}.
+# Each step is a hashref: {id, label, method, retry, causes, needs, blocked,
+# blocked_retry}.
 # The retry command is what the operator runs to complete that step by hand
 # once the cause is fixed, and it is the reason this list carries labels at
 # all: the bail genesis prints when a hook fails names only the hook, so
@@ -87,6 +88,14 @@ sub _upload_dns_runtime_config {
 #
 # `blocked` is optional text saying why the step must wait for its
 # prerequisites, shown when a `skip` policy keeps it from running.
+#
+# `blocked_retry` is an optional retry command that replaces `retry` when a
+# `skip` policy keeps the step from running, for a step whose own retry
+# would bypass the prerequisite that blocked it.
+#
+# A step method that fails can name the exact commands that retry it, by
+# setting $self->{step_retries} to a list of them, and the summary then
+# shows those in place of `retry`.
 #
 # `needs` maps a prerequisite step id to the policy applied when that
 # prerequisite fails (or was itself blocked):
@@ -147,6 +156,7 @@ sub _post_deploy_steps {
 			label  => 'stemcell upload',
 			method => 'upload_stemcells',
 			retry  => '%s do upload-stemcells',
+			blocked_retry => '%s deploy',
 			causes => 'bosh.io or the pinned stemcell URL is unreachable, bosh.io does not list the pinned version, or the director refused the upload',
 			needs  => { 'cpi-config' => 'skip' },
 			blocked => 'a stemcell uploaded before the director has its cpi config is registered for the default CPI only, and no deployment that names a CPI can use it' },
@@ -185,13 +195,15 @@ sub _validate_post_deploy_steps {
 }
 
 # }}}
-# _run_post_deploy_steps - execute steps, honouring dependency policies {{{
+# _run_post_deploy_steps - execute steps, honoring dependency policies {{{
 #
 # Returns {failed, skipped, notes, aborted}: failed and skipped are lists
 # of {id, label, retry} (a failed entry adds `causes` when the step has
-# them, and `error` when the step died rather than returning false; skipped
-# entries add `because`, the id of the blocking step, or 'abort', and
-# `blocked` when the step says why it waits); notes are {id, label, because}
+# them, `error` when the step died rather than returning false, and
+# `retries` when the step named its exact retry commands; skipped entries
+# add `because`, the id of the blocking step, or 'abort', and `blocked`
+# when the step says why it waits, and their retry is the step's
+# `blocked_retry` when it has one); notes are {id, label, because}
 # for steps that ran under a `run` policy despite a failed prerequisite;
 # aborted is the id of the step whose abort edge fired, if any.  A skip is
 # announced when it happens, as well as in the summary perform() prints.
@@ -227,7 +239,8 @@ sub _run_post_deploy_steps {
 				last STEP;
 			} elsif ($policy eq 'skip') {
 				$status{$id} = 'skipped';
-				push @skipped, {id => $id, label => $label, retry => $retry,
+				push @skipped, {id => $id, label => $label,
+					retry => $step->{blocked_retry} // $retry,
 					because => $dep,
 					(defined $step->{blocked} ? (blocked => $step->{blocked}) : ())};
 				my ($prereq) = grep {$_->{id} eq $dep} @steps;
@@ -240,17 +253,20 @@ sub _run_post_deploy_steps {
 		}
 		my $method = $step->{method};
 		my ($result, $error);
+		delete $self->{step_retries};
 		unless (eval { $result = $self->$method(); 1 }) {
 			$error = $@ || "unknown error\n";
 			die $error if $error =~ /^(?:Interrupted by user|Terminated|Hung up|Quit)\s*$/;
 			$error =~ s/\s+$//;
 			$result = 0;
 		}
+		my $retries = delete $self->{step_retries};
 		$status{$id} = !defined($result) ? 'noop' : $result ? 'ok' : 'failed';
 		push @failed, {
 			id => $id, label => $label, retry => $retry,
 			(defined $step->{causes} ? (causes => $step->{causes}) : ()),
 			(defined $error ? (error => $error) : ()),
+			((ref($retries) eq 'ARRAY' && @$retries) ? (retries => [@$retries]) : ()),
 		} if $status{$id} eq 'failed';
 	}
 	return {
@@ -280,17 +296,21 @@ sub perform {
 		my @usage_args = ();
 		my $need_self = $self->env->use_create_env ? '' : ' --self';
 		my $cmd_with_env = $self->env->get_call_path_with_env();
+		# The upload-stemcells addon does not wait for the cpi config, so it
+		# is not offered when the stemcell step was blocked by it.
+		my $stemcells_blocked = grep {$_->{id} eq 'stemcells'} @{$report->{skipped}};
 		$usage .= "\n".
 			"For details about the deployment, run\n".
 			"[[  >>#G{%s info}\n\n".
 			"To run bosh command against this BOSH director, as an adminstrator, run\n".
 			"[[  >>#G{%s bosh$need_self <cmd> <options>}\n\n".
+			($stemcells_blocked ? '' :
 			"You can upload stemcells (you'll need at least one) by running\n".
-			"[[  >>#G{%s do upload-stemcells}\n\n".
+			"[[  >>#G{%s do upload-stemcells}\n\n").
 			"This BOSH director provides a Credhub secrets store.\n\n".
 			"You can run credhub commands directly through Genesis by running\n".
 			"[[  >>#G{%s credhub$need_self <cmd> <options>}\n\n";
-		@usage_args = ($cmd_with_env) x 4;
+		@usage_args = ($cmd_with_env) x ($stemcells_blocked ? 3 : 4);
 
 		if ($env->has_feature('vault-credhub-proxy')) {
 			$usage .=
@@ -326,8 +346,10 @@ sub perform {
 		scalar(@failed) + scalar(@skipped),
 		join("\n",
 			(map {
+				my @retries = $_->{retries} ? @{$_->{retries}} : (sprintf($_->{retry}, $cmd));
 				sprintf("[[  - >>#R{%s} - retry with #G{%s}",
-					$_->{label}, sprintf($_->{retry}, $cmd)).
+					$_->{label}, shift @retries).
+				join('', map {sprintf("\n[[      >>and #G{%s}", $_)} @retries).
 				(defined $_->{error}
 					? sprintf("\n[[      >>it failed with: %s", $_->{error} =~ s/\n/ /gr)
 					: '').
@@ -698,6 +720,9 @@ sub upload_runtime_config_releases {
 # that URL with its sha1.  A pin that carries only a version is looked up on
 # bosh.io, honoring bosh-configs.stemcells.type the way Genesis does.
 #
+# A pin that fails to upload is retried with its exact command, which this
+# prints and hands to the summary through $self->{step_retries}.
+#
 # Like Genesis, this returns 1 on success, 0 on failure, and undef when an
 # operator declines the interactive prompt.
 sub upload_stemcells {
@@ -749,14 +774,44 @@ sub upload_stemcells {
 	}
 
 	my $type = $env->lookup('bosh-configs.stemcells.type', undef);
-	my $ok = 1;
+	my @retries;
 	for my $pin (@wanted) {
 		info("[[  - >>uploading pinned stemcell #C{%s} (%s)...", _pin_label($pin), $pin->{source});
-		$ok = 0 unless defined $pin->{url}
+		next if defined $pin->{url}
 			? $self->_upload_stemcell_url($bosh, $pin)
 			: $self->_upload_stemcell_version($bosh, $pin, $type);
+		my $retry = $self->_pin_retry_command($pin);
+		info("[[    >>once the cause is fixed, retry with #G{%s}", $retry);
+		push @retries, $retry;
 	}
-	return $ok;
+	return 1 unless @retries;
+	$self->{step_retries} = \@retries;
+	return 0;
+}
+
+# }}}
+# _pin_retry_command - The command that uploads one pin by hand {{{
+#
+# A URL pin is uploaded from its URL with its sha1, through bosh itself.  A
+# version pin goes through the upload-stemcells addon with that exact
+# version, which looks it up on bosh.io the way this step does.  Neither is
+# offered while the director lacks its cpi config, because the step does
+# not run then.
+sub _pin_retry_command {
+	my ($self, $pin) = @_;
+	my $env = $self->env;
+	my $cmd = scalar $env->get_call_path_with_env;
+	unless (defined $pin->{url}) {
+		return sprintf('%s do upload-stemcells %s@%s', $cmd, $pin->{os}, $pin->{version});
+	}
+	my $url = $pin->{url};
+	my $remote = $url =~ m{^https?://};
+	$url =~ s{^file://}{} unless $remote;
+	return join(' ',
+		$cmd, 'bosh', ($env->use_create_env ? () : '--self'), 'upload-stemcell',
+		(($remote && defined $pin->{sha1}) ? ('--sha1', $pin->{sha1}) : ()),
+		$url
+	);
 }
 
 # }}}
