@@ -9,6 +9,8 @@ BEGIN {push @INC, $ENV{GENESIS_LIB} ? $ENV{GENESIS_LIB} : $ENV{HOME}.'/.genesis/
 use parent qw(Genesis::Hook::PostDeploy);
 
 use Genesis qw/info error warning run load_yaml_file/;
+use Genesis::Term qw/in_controlling_terminal/;
+use Genesis::UI qw/prompt_for_boolean/;
 
 # init - Initialize the hook and check minimum Genesis version {{{
 sub init {
@@ -74,14 +76,17 @@ sub _upload_dns_runtime_config {
 
 # _post_deploy_steps - the post-deployment steps, in execution order {{{
 #
-# Each step is a hashref: {id, label, method, retry, causes, needs}.  The retry
-# command is what the operator runs to complete that step by hand once the
-# cause is fixed, and it is the reason this list carries labels at all: the
-# bail genesis prints when a hook fails names only the hook, so anything
-# the operator needs in order to recover has to come from here.
+# Each step is a hashref: {id, label, method, retry, causes, needs, blocked}.
+# The retry command is what the operator runs to complete that step by hand
+# once the cause is fixed, and it is the reason this list carries labels at
+# all: the bail genesis prints when a hook fails names only the hook, so
+# anything the operator needs in order to recover has to come from here.
 #
 # `causes` is optional text naming the usual reasons the step fails, shown
 # to the operator alongside the error the step died with.
+#
+# `blocked` is optional text saying why the step must wait for its
+# prerequisites, shown when a `skip` policy keeps it from running.
 #
 # `needs` maps a prerequisite step id to the policy applied when that
 # prerequisite fails (or was itself blocked):
@@ -101,6 +106,14 @@ sub _upload_dns_runtime_config {
 # whose release is missing, the state that surfaces much later as
 # "Release 'bosh-dns' doesn't exist" on the first workload deploy.  The
 # reverse failure (release present, config absent) is harmless.
+#
+# The stemcell upload needs the cpi-config upload for a similar reason.  A
+# stemcell uploaded while the director holds no cpi config is registered
+# for the default CPI only.  Once the cpi config lands, a deployment that
+# names a CPI cannot use that stemcell, and a deployment that asks for
+# 'latest' resolves to it and fails its stemcell check.  An environment
+# without a cpi config is not held up, because the cpi-config step then
+# succeeds without uploading anything.
 #
 # Note that update_director_network_config reports failure by bailing from
 # inside the cloud-config hook rather than by returning, so its result is
@@ -134,7 +147,9 @@ sub _post_deploy_steps {
 			label  => 'stemcell upload',
 			method => 'upload_stemcells',
 			retry  => '%s do upload-stemcells',
-			causes => 'the stemcell source is unreachable from where genesis runs, or the director refused the upload' },
+			causes => 'bosh.io or the pinned stemcell URL is unreachable, bosh.io does not list the pinned version, or the director refused the upload',
+			needs  => { 'cpi-config' => 'skip' },
+			blocked => 'a stemcell uploaded before the director has its cpi config is registered for the default CPI only, and no deployment that names a CPI can use it' },
 		{ id     => 'openbao-seal-type',
 			label  => 'OpenBao seal type check',
 			method => '_check_openbao_seal_type',
@@ -174,10 +189,12 @@ sub _validate_post_deploy_steps {
 #
 # Returns {failed, skipped, notes, aborted}: failed and skipped are lists
 # of {id, label, retry} (a failed entry adds `causes` when the step has
-# them, and `error` when the step died rather than returning false; skipped entries add `because`, the id of the
-# blocking step, or 'abort'); notes are {id, label, because} for steps
-# that ran under a `run` policy despite a failed prerequisite; aborted is
-# the id of the step whose abort edge fired, if any.
+# them, and `error` when the step died rather than returning false; skipped
+# entries add `because`, the id of the blocking step, or 'abort', and
+# `blocked` when the step says why it waits); notes are {id, label, because}
+# for steps that ran under a `run` policy despite a failed prerequisite;
+# aborted is the id of the step whose abort edge fired, if any.  A skip is
+# announced when it happens, as well as in the summary perform() prints.
 #
 # Each step runs inside an eval, because Genesis' bail() dies inside one
 # and a die in an early step would otherwise take every later step with it.
@@ -211,7 +228,11 @@ sub _run_post_deploy_steps {
 			} elsif ($policy eq 'skip') {
 				$status{$id} = 'skipped';
 				push @skipped, {id => $id, label => $label, retry => $retry,
-					because => $dep};
+					because => $dep,
+					(defined $step->{blocked} ? (blocked => $step->{blocked}) : ())};
+				my ($prereq) = grep {$_->{id} eq $dep} @steps;
+				info("[[  - >>#Y{not running the %s}, because the %s did not succeed",
+					$label, $prereq->{label});
 				next STEP;
 			} else { # run
 				push @notes, {id => $id, label => $label, because => $dep};
@@ -320,7 +341,10 @@ sub perform {
 					$_->{because} eq 'abort'
 						? 'post-deploy aborted'
 						: 'blocked by '.($label{$_->{because}} // $_->{because}),
-					sprintf($_->{retry}, $cmd))
+					sprintf($_->{retry}, $cmd)).
+				(defined $_->{blocked}
+					? sprintf("\n[[      >>it waits because %s", $_->{blocked})
+					: '')
 			} @skipped),
 		)
 	);
@@ -656,6 +680,236 @@ sub upload_runtime_config_releases {
 		}
 	}
 	return $ok;
+}
+
+# }}}
+# upload_stemcells - Upload the stemcell versions this environment pins {{{
+#
+# Genesis' own upload_stemcells uploads the newest stemcell bosh.io lists
+# when the director has none.  A director's workloads should run the
+# stemcell line the environment pins, so when the environment pins a
+# version, this uploads exactly that version for each pinned os, and never
+# the newest one in its place.  A pinned version that is already on the
+# director for every CPI it knows is left alone.  Only when the environment
+# pins nothing does this fall back to Genesis' behavior, and it says so.
+#
+# The pins come from _pinned_stemcells.  A pin that carries a URL, which is
+# the director's own stemcell on a create-env manifest, is uploaded from
+# that URL with its sha1.  A pin that carries only a version is looked up on
+# bosh.io, honoring bosh-configs.stemcells.type the way Genesis does.
+#
+# Like Genesis, this returns 1 on success, 0 on failure, and undef when an
+# operator declines the interactive prompt.
+sub upload_stemcells {
+	my ($self, @args) = @_;
+	return unless $self->deploy_successful;
+	my $env = $self->env;
+
+	my ($pins, $loose) = $self->_pinned_stemcells;
+	unless (@$pins) {
+		info(
+			"[[  - >>This environment pins no stemcell version (%s), so the newest ".
+			"stemcell bosh.io lists is uploaded if the director has none.",
+			@$loose ? join(', ', @$loose) : 'its manifest names no stemcell'
+		);
+		return $self->SUPER::upload_stemcells(@args);
+	}
+
+	my $bosh = $env->get_target_bosh({self => 1});
+	$env->notify("checking the director for the stemcells this environment pins");
+	info(
+		"[[  - >>#Y{not uploading} %s, because it pins no exact version; upload one ".
+		"with #C{%s do upload-stemcells}",
+		$_, scalar $env->get_call_path_with_env
+	) for @$loose;
+
+	my %on_director = $bosh->stemcells;
+	my @cpis = $bosh->can('cpis') ? $bosh->cpis : ();
+	my @wanted;
+	for my $pin (@$pins) {
+		my $found = (defined $pin->{os} && defined $pin->{version})
+			? $on_director{"$pin->{os}\@$pin->{version}"}
+			: undef;
+		my %has = map {($_ => 1)} @{($found // {})->{cpis} // []};
+		my @missing = grep {!$has{$_}} @cpis;
+		if ($found && !@missing) {
+			info("[[  - >>pinned stemcell #C{%s} is already on the director", _pin_label($pin));
+			next;
+		}
+		push @wanted, $pin;
+	}
+	return 1 unless @wanted;
+
+	if (in_controlling_terminal && $self->{interactive}) {
+		return unless prompt_for_boolean(sprintf(
+			"[[  - >>Upload the pinned %s %s to the director? [y|n] ",
+			@wanted == 1 ? 'stemcell' : 'stemcells',
+			join(', ', map {_pin_label($_)} @wanted)
+		), 1);
+	}
+
+	my $type = $env->lookup('bosh-configs.stemcells.type', undef);
+	my $ok = 1;
+	for my $pin (@wanted) {
+		info("[[  - >>uploading pinned stemcell #C{%s} (%s)...", _pin_label($pin), $pin->{source});
+		$ok = 0 unless defined $pin->{url}
+			? $self->_upload_stemcell_url($bosh, $pin)
+			: $self->_upload_stemcell_version($bosh, $pin, $type);
+	}
+	return $ok;
+}
+
+# }}}
+# _pinned_stemcells - The stemcells this environment pins, and those it doesn't {{{
+#
+# Returns two array refs.  The first holds a pin per stemcell, each
+# {os, version, name, url, sha1, source}, with only the keys that are known.
+# The second holds a description of each declared stemcell that pins no
+# exact version, for the output.
+#
+# The rendered manifest is the source of truth, because the kit's overlays
+# decide what it says.  A director-deployed BOSH declares its stemcell in
+# the stemcells block, where params.stemcell_version sets the version and
+# defaults to 'latest', and the jammy and resolute features change the os.
+# A version is a pin only when it is an exact version number, so 'latest'
+# and '1.latest' are not.  A create-env BOSH declares its own stemcell under
+# resource_pools as a URL and sha1, which on PVE come from the stemcell_url
+# and stemcell_sha1 params through bosh-variables, and on other IaaSes from
+# the kit's bosh-deployment defaults.  That stemcell is always a pin, since
+# it is the exact artifact the director runs.
+sub _pinned_stemcells {
+	my ($self) = @_;
+	my $env = $self->env;
+	my (@pins, @loose, %seen);
+
+	my $declared = $env->manifest_lookup('stemcells', []);
+	for my $stemcell (ref($declared) eq 'ARRAY' ? @$declared : ()) {
+		next unless ref($stemcell) eq 'HASH';
+		my $os = $stemcell->{os} // _os_of($stemcell->{name}) // $stemcell->{name} // 'a stemcell';
+		my $version = $stemcell->{version};
+		if (defined $version && !ref($version) && $version =~ /^\d+(?:\.\d+)*$/) {
+			push @pins, {os => $os, version => "$version", source => "set in the manifest's stemcells block"}
+				unless $seen{"$os\@$version"}++;
+		} else {
+			push @loose, sprintf("%s at %s", $os,
+				defined $version && !ref($version) && length($version) ? "'$version'" : 'no version');
+		}
+	}
+
+	my $pools = $env->manifest_lookup('resource_pools', []);
+	for my $pool (ref($pools) eq 'ARRAY' ? @$pools : ()) {
+		my $stemcell = ref($pool) eq 'HASH' ? $pool->{stemcell} : undef;
+		next unless ref($stemcell) eq 'HASH';
+		my ($url, $sha1) = map {$self->_bosh_variable($_)} @{$stemcell}{qw/url sha1/};
+		next unless defined $url && !ref($url) && length($url) && $url !~ /\(\(/;
+		next if $seen{$url}++;
+		push @pins, {
+			url    => $url,
+			((defined $sha1 && !ref($sha1) && length($sha1) && $sha1 !~ /\(\(/) ? (sha1 => $sha1) : ()),
+			_parse_stemcell_url($url),
+			source => 'the stemcell the director itself runs',
+		};
+	}
+	return (\@pins, \@loose);
+}
+
+# }}}
+# _bosh_variable - Resolve a ((name)) reference from the manifest's bosh-variables {{{
+sub _bosh_variable {
+	my ($self, $value) = @_;
+	return $value unless defined $value && !ref($value)
+		&& $value =~ /^\(\(\s*([^()\s]+)\s*\)\)$/;
+	return $self->env->manifest_lookup("bosh-variables.$1", undef);
+}
+
+# }}}
+# _os_of - The stemcell os a stemcell name or file name carries {{{
+sub _os_of {
+	my ($name) = @_;
+	return undef unless defined $name && !ref($name);
+	return $name =~ /(ubuntu-[a-z]+|windows\d+[a-z0-9]*)/ ? $1 : undef;
+}
+
+# }}}
+# _parse_stemcell_url - The name, os, and version a stemcell URL carries {{{
+#
+# Reads the two URL shapes stemcells are published under: a tarball named
+# [light-]bosh-stemcell-<version>-<infrastructure>-<os>[-go_agent].tgz, and
+# a bosh.io download such as .../stemcells/<name>?v=<version>.  Returns an
+# empty list when the URL has neither shape.
+sub _parse_stemcell_url {
+	my ($url) = @_;
+	my $os = qr/ubuntu-[a-z]+|windows\d+[a-z0-9]*/;
+	if ($url =~ m{(?:^|/)(?:light-)?bosh-stemcell-(\d+(?:\.\d+)*)-(.+?)-($os)(-go_agent)?\.tgz(?:[?#].*)?$}) {
+		return (version => $1, os => $3, name => "bosh-$2-$3".($4 // ''));
+	}
+	if ($url =~ m{/(bosh-[^/?]+?-($os)(?:-go_agent)?)/?\?(?:[^#]*&)?v=(\d+(?:\.\d+)*)(?:[&#]|$)}) {
+		return (version => $3, os => $2, name => $1);
+	}
+	return ();
+}
+
+# }}}
+# _pin_label - How a pin is named in the output {{{
+sub _pin_label {
+	my ($pin) = @_;
+	return "$pin->{os}\@$pin->{version}" if defined $pin->{os} && defined $pin->{version};
+	return $pin->{url} // '?';
+}
+
+# }}}
+# _upload_stemcell_url - Upload a pinned stemcell from its URL {{{
+#
+# Builds the command the way Service::BOSH::Stemcell::upload does.  A remote
+# URL is fetched by the director, and its name and version let the director
+# skip a stemcell it already holds.  A local path, or a file:// URL, is
+# uploaded from where genesis runs.
+sub _upload_stemcell_url {
+	my ($self, $bosh, $pin) = @_;
+	my $url = $pin->{url};
+	my @cmd = ('upload-stemcell');
+	if ($url =~ m{^https?://}) {
+		push @cmd, '--sha1', $pin->{sha1} if defined $pin->{sha1};
+		push @cmd, '--version', $pin->{version}, '--name', $pin->{name}
+			if defined $pin->{version} && defined $pin->{name};
+	} else {
+		$url =~ s{^file://}{};
+	}
+	my (undef, $rc) = $bosh->execute({output => 'reveal', interactive => 1}, @cmd, $url);
+	if ($rc) {
+		error("Failed to upload the pinned stemcell #C{%s}.", _pin_label($pin));
+		return 0;
+	}
+	return 1;
+}
+
+# }}}
+# _upload_stemcell_version - Upload a pinned stemcell version from bosh.io {{{
+#
+# Looks the version up among the stemcells bosh.io lists for this IaaS and
+# os.  When bosh.io does not list it, nothing is uploaded, because the
+# newest stemcell is not a stand-in for a pinned one.
+sub _upload_stemcell_version {
+	my ($self, $bosh, $pin, $type) = @_;
+	my @available = $bosh->available_stemcells(
+		env  => $self->env,
+		os   => $pin->{os},
+		type => $type,
+	);
+	my ($stemcell) = grep {$_->{version} eq $pin->{version}} @available;
+	unless ($stemcell) {
+		error(
+			"bosh.io lists no %s#C{%s} stemcell at version #C{%s} for this IaaS, so no ".
+			"stemcell was uploaded.  Upload it by hand, or pin a version bosh.io lists.",
+			$type ? "$type " : '', $pin->{os}, $pin->{version}
+		);
+		return 0;
+	}
+	unless ($stemcell->upload($bosh, dryrun => 0)) {
+		error("Failed to upload the pinned stemcell #C{%s}.", _pin_label($pin));
+		return 0;
+	}
+	return 1;
 }
 
 # }}}

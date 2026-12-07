@@ -1373,9 +1373,11 @@ After the director deploys, the kit's post-deploy hook applies the configuration
 
 - stemcell upload
 
-  Uploads a stemcell when the director has none. Retry with `genesis <env> do upload-stemcells`.
+  Uploads the stemcell version the environment pins, for each pinned OS, unless the director already has it for every CPI it knows. A director-deployed BOSH pins a version through `stemcell_version`, which sets the version in the manifest's `stemcells` block. A `create-env` BOSH pins the stemcell it runs itself, which on PVE comes from `stemcell_url` and `stemcell_sha1`, and that exact URL is uploaded. A version of `latest` is not a pin. Only when the environment pins no version does the step fall back to uploading the newest stemcell bosh.io lists, when the director has none, and the output says so. A pinned version that bosh.io doesn't list fails the step, and no other version is uploaded in its place. Retry with `genesis <env> do upload-stemcells <os>@<version>`.
 
-Each step runs whether or not the ones before it succeeded, and a failure in any of them makes `genesis deploy` exit non-zero, listing every failed step and its retry command. The deployment itself is unaffected: the director is up and its exodus data is recorded before these steps run, so a re-run of the deploy picks up where they left off.
+  This step doesn't run when the cpi-config upload fails. A stemcell uploaded before the director has its cpi config is registered for the default CPI only, so no deployment that names a CPI can use it, and a later deployment that asks for `latest` resolves to it and fails its stemcell check.
+
+A step runs whether or not the steps before it succeeded, except where it depends on one of them. The bosh-dns runtime config waits for its release upload, and the stemcell upload waits for the cpi-config upload. A step that is held back this way is reported as blocked, together with the reason and its retry command. A failed or blocked step makes `genesis deploy` exit non-zero, and the output lists each one. The deployment itself is unaffected, because the director is up and its exodus data is recorded before these steps run, so a re-run of the deploy picks up where they left off.
 
 Declining the interactive stemcell prompt is a choice, not a failure, and does not affect the exit code.
 

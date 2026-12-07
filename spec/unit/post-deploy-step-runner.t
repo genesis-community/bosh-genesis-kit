@@ -245,6 +245,11 @@ sub steps {
 	is(($steps[$index{'dns-rc'}]{needs} // {})->{'rc-releases'}, 'skip',
 		'dns runtime-config is blocked when its release upload fails');
 
+	ok($index{'cpi-config'} < $index{'stemcells'},
+		'the cpi-config upload precedes the stemcell upload');
+	is(($steps[$index{'stemcells'}]{needs} // {})->{'cpi-config'}, 'skip',
+		'the stemcell upload is blocked when the cpi-config upload fails');
+
 	my ($cc) = grep {$_->{id} eq 'cloud-config'} @steps;
 	like($cc->{label}, qr/network/i,
 		'cloud-config label mentions the network space it also defines');

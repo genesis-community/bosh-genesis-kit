@@ -251,11 +251,15 @@ subtest 'a step that dies fails the hook and the rest still run' => sub {
 	my ($result, $out) = run_perform($hook);
 
 	ok(defined($result) && !$result, 'perform() reports failure instead of dying');
+	# The stemcell upload needs the cpi config, so it is blocked; see
+	# post-deploy-stemcell-pins.t.
 	is_deeply(
 		$hook->{called},
-		[qw/cpi_config network_config runtime_releases dns_runtime_config stemcells/],
+		[qw/cpi_config network_config runtime_releases dns_runtime_config/],
 		'every later independent step still ran'
 	);
+	like($out, qr/stemcell upload.*blocked by cpi-config upload/s,
+		'the stemcell upload is reported as blocked');
 	like($out, qr/cpi-config upload/, 'the failed step is named');
 	like($out, qr/HTTP\s+Code\s+'404'/, 'the error text is shown');
 	like($out, qr/deploy/, 'the retry command is shown');

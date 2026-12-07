@@ -1,0 +1,359 @@
+#!/usr/bin/env perl
+# Unit tests for the post-deploy stemcell step in hooks/post-deploy.pm.
+#
+# Two defects let a director end up with a stemcell no deployment could
+# use.  The stemcell step ran even when the cpi-config step before it had
+# failed, and it uploaded the newest stemcell bosh.io lists rather than the
+# version the environment pins.  A stemcell uploaded while the director has
+# no CPI config is registered for the default CPI only, so once the CPI
+# config lands, a deployment that names a CPI cannot use it, and a later
+# deploy that asks for 'latest' resolves to that stemcell and fails its
+# stemcell check.
+#
+# Required cases:
+#   (a) a failed cpi-config step blocks the stemcell step, and the operator
+#       is told which step blocked it and why that matters.
+#   (b) a cpi-config step that was itself skipped blocks it the same way.
+#   (c) a version pinned in the manifest's stemcells block is uploaded
+#       exactly, never the newest bosh.io lists.
+#   (d) the director's own stemcell on a create-env manifest is a pin, and
+#       its URL and sha1 are uploaded as they are.
+#   (e) a pinned version that is already on the director for every CPI is
+#       not uploaded again, and one missing from a CPI is.
+#   (f) a pinned version bosh.io does not list fails the step and uploads
+#       nothing in its place.
+#   (g) an environment that pins nothing keeps the previous behavior and
+#       says so.
+#   (h) a version of 'latest' is not a pin, and the output says so.
+use strict;
+use warnings;
+use FindBin;
+use Test::More;
+
+my $kit_dir = "$FindBin::Bin/../..";
+require "$kit_dir/hooks/post-deploy.pm";
+
+# --- Test doubles ------------------------------------------------------
+
+package Test::FakeStemcell;
+
+sub new { my ($class, %o) = @_; return bless {%o}, $class }
+
+sub upload {
+	my ($self, $bosh, %opts) = @_;
+	push @{$bosh->{uploads}}, "$self->{os}\@$self->{version}";
+	return $bosh->{rc} ? 0 : 1;
+}
+
+package Test::FakeBosh;
+
+# stemcells mirrors Service::BOSH::Director::stemcells: a hash keyed by
+# os@version whose entries list the CPIs each stemcell is registered for.
+sub new {
+	my ($class, %o) = @_;
+	return bless {
+		on_director => $o{on_director} // {},
+		cpis        => $o{cpis} // [],
+		bosh_io     => $o{bosh_io} // [],
+		rc          => $o{rc} // 0,
+		uploads     => [],
+		executed    => [],
+		listed      => 0,
+	}, $class;
+}
+
+sub stemcells {
+	my ($self) = @_;
+	my %h = map {
+		my ($os, $v) = split /@/, $_;
+		($_ => {id => $_, os => $os, version => $v, cpis => $self->{on_director}{$_}})
+	} keys %{$self->{on_director}};
+	return wantarray ? %h : \%h;
+}
+
+sub cpis { return @{$_[0]{cpis}} }
+
+sub available_stemcells {
+	my ($self, %opts) = @_;
+	$self->{listed}++;
+	my @list = map {
+		Test::FakeStemcell->new(os => $opts{os}, version => $_, type => 'regular')
+	} grep { $opts{os} eq 'ubuntu-noble' } @{$self->{bosh_io}};
+	return wantarray ? @list : \@list;
+}
+
+sub execute {
+	my ($self, @cmd) = @_;
+	shift @cmd if ref($cmd[0]) eq 'HASH';
+	push @{$self->{executed}}, [@cmd];
+	return (undef, $self->{rc});
+}
+
+package Test::FakeEnv;
+
+sub new {
+	my ($class, %o) = @_;
+	return bless {
+		manifest => $o{manifest} // {},
+		params   => $o{params} // {},
+		bosh     => $o{bosh},
+	}, $class;
+}
+
+sub _dig {
+	my ($data, $key, $default) = @_;
+	for my $part (split /\./, $key) {
+		return $default unless ref($data) eq 'HASH' && exists $data->{$part};
+		$data = $data->{$part};
+	}
+	return $data;
+}
+
+sub manifest_lookup        { my ($s, $k, $d) = @_; return _dig($s->{manifest}, $k, $d) }
+sub lookup                 { my ($s, $k, $d) = @_; return _dig($s->{params}, $k, $d) }
+sub get_target_bosh        { return $_[0]{bosh} }
+sub notify                 { return 1 }
+sub iaas                   { return 'pve' }
+sub use_create_env         { return 0 }
+sub get_call_path_with_env { return 'genesis test-env' }
+sub has_feature            { return 0 }
+sub name                   { return 'test-env' }
+
+package Test::StemcellHook;
+
+our @ISA = ('Genesis::Hook::PostDeploy::BOSH');
+
+# upload_stemcells runs for real.  The base class's own upload_stemcells,
+# which uploads the newest stemcell bosh.io lists, is stubbed below so a
+# test can tell whether the kit fell back to it.
+sub new {
+	my ($class, %o) = @_;
+	return bless {env => $o{env}, rc => 0}, $class;
+}
+
+package Test::StepsHook;
+
+our @ISA = ('Genesis::Hook::PostDeploy::BOSH');
+
+# Every step method is scripted, so perform() drives the kit's real step
+# list and runner without touching a director.
+sub new {
+	my ($class, %o) = @_;
+	return bless {
+		env      => Test::FakeEnv->new,
+		rc       => 0,
+		outcomes => $o{outcomes} // {},
+		called   => [],
+	}, $class;
+}
+
+sub _step {
+	my ($self, $name) = @_;
+	push @{$self->{called}}, $name;
+	return exists $self->{outcomes}{$name} ? $self->{outcomes}{$name} : 1;
+}
+
+sub upload_director_cpi_config     { return $_[0]->_step('cpi_config') }
+sub update_director_network_config { return $_[0]->_step('network_config') }
+sub upload_runtime_config_releases { return $_[0]->_step('runtime_releases') }
+sub _upload_dns_runtime_config     { return $_[0]->_step('dns_runtime_config') }
+sub upload_stemcells               { return $_[0]->_step('stemcells') }
+sub step_before_cpi                { return $_[0]->_step('before_cpi') }
+
+package main;
+
+my $fell_back = 0;
+{
+	no warnings qw(redefine once);
+	*Genesis::Hook::PostDeploy::upload_stemcells = sub { $fell_back++; return 1 };
+}
+
+# capture runs a block with STDOUT and STDERR captured, so Genesis' output
+# can be checked and stays out of the TAP stream.
+sub capture {
+	my ($code) = @_;
+	my $captured = '';
+	open(my $save_out, '>&', \*STDOUT) or die "cannot dup STDOUT: $!";
+	open(my $save_err, '>&', \*STDERR) or die "cannot dup STDERR: $!";
+	close(STDOUT);
+	close(STDERR);
+	open(STDOUT, '>',  \$captured) or die "cannot capture STDOUT: $!";
+	open(STDERR, '>>', \$captured) or die "cannot capture STDERR: $!";
+	my $result = eval { $code->() };
+	my $err = $@;
+	close(STDOUT);
+	close(STDERR);
+	open(STDOUT, '>&', $save_out) or die "cannot restore STDOUT: $!";
+	open(STDERR, '>&', $save_err) or die "cannot restore STDERR: $!";
+	die $err if $err;
+	return ($result, $captured =~ s/\e\[[0-9;]*m//gr);
+}
+
+sub stemcell_hook {
+	my (%o) = @_;
+	my $bosh = Test::FakeBosh->new(%{$o{bosh} // {}});
+	my $env  = Test::FakeEnv->new(manifest => $o{manifest}, params => $o{params}, bosh => $bosh);
+	return (Test::StemcellHook->new(env => $env), $bosh);
+}
+
+my $DIRECTOR_DEPLOYED = {
+	stemcells => [{alias => 'default', os => 'ubuntu-noble', version => '1.647'}],
+};
+
+my $PVE_URL = 'https://storage.googleapis.com/bosh-core-stemcells/1.647/bosh-stemcell-1.647-openstack-kvm-ubuntu-noble.tgz';
+my $PVE_SHA1 = '0123456789abcdef0123456789abcdef01234567';
+my $CREATE_ENV = {
+	resource_pools => [{name => 'vms', stemcell => {url => '((stemcell_url))', sha1 => '((stemcell_sha1))'}}],
+	'bosh-variables' => {stemcell_url => $PVE_URL, stemcell_sha1 => $PVE_SHA1},
+};
+
+subtest '(a) a failed cpi-config step blocks the stemcell upload' => sub {
+	my $hook = Test::StepsHook->new(outcomes => {cpi_config => 0});
+	my ($result, $out) = capture(sub { $hook->perform });
+
+	ok(!(grep {$_ eq 'stemcells'} @{$hook->{called}}), 'the stemcell step does not run');
+	ok((grep {$_ eq 'network_config'} @{$hook->{called}}), 'steps that do not need the cpi config still run');
+	ok(defined($result) && !$result, 'the hook reports failure');
+	like($out, qr/stemcell upload.*blocked by cpi-config upload/s, 'the skip names the step that blocked it');
+	like($out, qr/default CPI/, 'the operator is told why the stemcell has to wait for the cpi config');
+	like($out, qr/do upload-stemcells/, 'the skip names how to finish the step by hand');
+};
+
+subtest '(b) a skipped cpi-config step blocks the stemcell upload too' => sub {
+	my @steps = Genesis::Hook::PostDeploy::BOSH->_post_deploy_steps;
+	my ($cpi)   = grep {$_->{id} eq 'cpi-config'} @steps;
+	my ($stems) = grep {$_->{id} eq 'stemcells'}  @steps;
+	is(($stems->{needs} // {})->{'cpi-config'}, 'skip', 'the stemcell step needs the cpi-config step');
+
+	# A step ahead of cpi-config fails and blocks it, so cpi-config is
+	# skipped rather than failed; the kit's real stemcell step follows.
+	my $hook = Test::StepsHook->new(outcomes => {before_cpi => 0});
+	my ($report, $out) = capture(sub {
+		$hook->_run_post_deploy_steps(
+			{id => 'before-cpi', label => 'before', method => 'step_before_cpi', retry => '%s x'},
+			{%$cpi, needs => {'before-cpi' => 'skip'}},
+			$stems,
+		);
+	});
+	is_deeply($hook->{called}, ['before_cpi'], 'neither cpi-config nor the stemcell step runs');
+	is_deeply([map {$_->{id}} @{$report->{skipped}}], ['cpi-config', 'stemcells'],
+		'both are reported as skipped');
+	is($report->{skipped}[1]{because}, 'cpi-config', 'the stemcell skip names cpi-config');
+	like($out, qr/stemcell upload/, 'the skip is announced when it happens');
+};
+
+subtest '(c) a pinned version is uploaded exactly' => sub {
+	my ($hook, $bosh) = stemcell_hook(
+		manifest => $DIRECTOR_DEPLOYED,
+		bosh     => {bosh_io => ['1.715', '1.700', '1.647']},
+	);
+	$fell_back = 0;
+	my ($result, $out) = capture(sub { $hook->upload_stemcells });
+
+	ok($result, 'the step succeeds');
+	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.647'], 'only the pinned version is uploaded');
+	is($fell_back, 0, 'the newest-from-bosh.io path is not used');
+	like($out, qr/1\.647/, 'the output names the pinned version');
+};
+
+subtest '(d) a create-env director uploads its own pinned stemcell URL' => sub {
+	my ($hook, $bosh) = stemcell_hook(
+		manifest => $CREATE_ENV,
+		bosh     => {bosh_io => ['1.715']},
+	);
+	$fell_back = 0;
+	my ($result) = capture(sub { $hook->upload_stemcells });
+
+	ok($result, 'the step succeeds');
+	is($bosh->{listed}, 0, 'bosh.io is not consulted');
+	is_deeply($bosh->{executed}, [[
+		'upload-stemcell',
+		'--sha1', $PVE_SHA1,
+		'--version', '1.647',
+		'--name', 'bosh-openstack-kvm-ubuntu-noble',
+		$PVE_URL,
+	]], 'the pinned URL and sha1 are uploaded, with the name and version they carry');
+	is($fell_back, 0, 'the newest-from-bosh.io path is not used');
+
+	my ($bhook, $bbosh) = stemcell_hook(manifest => {
+		resource_pools => [{stemcell => {url => 'https://bosh.io/d/stemcells/bosh-openstack-kvm-ubuntu-noble?v=1.562'}}],
+	});
+	capture(sub { $bhook->upload_stemcells });
+	is_deeply($bbosh->{executed}[0], [
+		'upload-stemcell', '--version', '1.562', '--name', 'bosh-openstack-kvm-ubuntu-noble',
+		'https://bosh.io/d/stemcells/bosh-openstack-kvm-ubuntu-noble?v=1.562',
+	], 'a bosh.io download URL yields its name and version too');
+};
+
+subtest '(e) a pinned version already on the director' => sub {
+	my ($hook, $bosh) = stemcell_hook(
+		manifest => $DIRECTOR_DEPLOYED,
+		bosh     => {bosh_io => ['1.647'], cpis => ['z1', 'z2'],
+		             on_director => {'ubuntu-noble@1.647' => ['z1', 'z2'], 'ubuntu-noble@1.715' => ['<default>']}},
+	);
+	my ($result) = capture(sub { $hook->upload_stemcells });
+	ok($result, 'the step succeeds');
+	is_deeply($bosh->{uploads}, [], 'nothing is uploaded when every CPI has it');
+
+	($hook, $bosh) = stemcell_hook(
+		manifest => $DIRECTOR_DEPLOYED,
+		bosh     => {bosh_io => ['1.715', '1.647'], cpis => ['z1', 'z2'],
+		             on_director => {'ubuntu-noble@1.647' => ['z1'], 'ubuntu-noble@1.715' => ['<default>']}},
+	);
+	capture(sub { $hook->upload_stemcells });
+	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.647'],
+		'a pinned version missing from one CPI is uploaded, and another version on the director does not count');
+};
+
+subtest '(f) a pinned version bosh.io does not list fails the step' => sub {
+	my ($hook, $bosh) = stemcell_hook(
+		manifest => $DIRECTOR_DEPLOYED,
+		bosh     => {bosh_io => ['1.715', '1.700']},
+	);
+	$fell_back = 0;
+	my ($result, $out) = capture(sub { $hook->upload_stemcells });
+
+	ok(defined($result) && !$result, 'the step fails');
+	is_deeply($bosh->{uploads}, [], 'no other version is uploaded in its place');
+	is($fell_back, 0, 'the newest-from-bosh.io path is not used');
+	like($out, qr/1\.647/, 'the error names the pinned version');
+};
+
+subtest '(g) an environment that pins nothing keeps the previous behavior' => sub {
+	my ($hook, $bosh) = stemcell_hook(manifest => {});
+	$fell_back = 0;
+	my ($result, $out) = capture(sub { $hook->upload_stemcells });
+
+	ok($result, 'the step reports what the previous behavior returned');
+	is($fell_back, 1, 'the previous behavior runs');
+	is_deeply($bosh->{uploads}, [], 'the kit uploads nothing itself');
+	like($out, qr/pins no stemcell version/, 'the output says no version is pinned');
+	like($out, qr/newest/, 'the output says the newest stemcell is used instead');
+};
+
+subtest "(h) a version of 'latest' is not a pin" => sub {
+	my ($hook, $bosh) = stemcell_hook(manifest => {
+		stemcells => [{alias => 'default', os => 'ubuntu-noble', version => 'latest'}],
+	});
+	$fell_back = 0;
+	my ($result, $out) = capture(sub { $hook->upload_stemcells });
+
+	is($fell_back, 1, 'the previous behavior runs');
+	like($out, qr/pins no stemcell version/, 'the output says no version is pinned');
+	like($out, qr/ubuntu-noble.*'latest'/, "the output names the os and its 'latest' version");
+
+	($hook, $bosh) = stemcell_hook(
+		manifest => {stemcells => [
+			{alias => 'default', os => 'ubuntu-noble', version => '1.647'},
+			{alias => 'jammy',   os => 'ubuntu-jammy', version => 'latest'},
+		]},
+		bosh => {bosh_io => ['1.715', '1.647']},
+	);
+	$fell_back = 0;
+	($result, $out) = capture(sub { $hook->upload_stemcells });
+	is($fell_back, 0, 'one pinned os is enough to skip the previous behavior');
+	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.647'], 'only the pinned os is uploaded');
+	like($out, qr/ubuntu-jammy/, 'the os without a pin is named in the output');
+};
+
+done_testing;
