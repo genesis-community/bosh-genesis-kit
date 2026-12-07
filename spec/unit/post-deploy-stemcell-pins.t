@@ -30,6 +30,12 @@
 #       upload the newest stemcell.
 #   (j) a failed pinned upload names the exact command that retries it,
 #       and the summary carries that command.
+#   (k) on a director with named CPIs, a stemcell registered for the
+#       default CPI only, or for some of the CPIs, is flagged with the
+#       command that deletes it, and nothing is deleted.
+#   (l) without a pin, only a stemcell registered for every CPI counts as
+#       present, so a director that holds only stranded stemcells gets the
+#       newest one bosh.io lists.
 use strict;
 use warnings;
 use FindBin;
@@ -71,7 +77,8 @@ sub stemcells {
 	my ($self) = @_;
 	my %h = map {
 		my ($os, $v) = split /@/, $_;
-		($_ => {id => $_, os => $os, version => $v, cpis => $self->{on_director}{$_}})
+		($_ => {id => $_, os => $os, version => $v, cpis => $self->{on_director}{$_},
+			names => {"bosh-openstack-kvm-$os" => $self->{on_director}{$_}}})
 	} keys %{$self->{on_director}};
 	return wantarray ? %h : \%h;
 }
@@ -82,8 +89,8 @@ sub available_stemcells {
 	my ($self, %opts) = @_;
 	$self->{listed}++;
 	my @list = map {
-		Test::FakeStemcell->new(os => $opts{os}, version => $_, type => 'regular')
-	} grep { $opts{os} eq 'ubuntu-noble' } @{$self->{bosh_io}};
+		Test::FakeStemcell->new(os => $opts{os} // 'ubuntu-noble', version => $_, type => 'regular')
+	} grep { ($opts{os} // 'ubuntu-noble') eq 'ubuntu-noble' } @{$self->{bosh_io}};
 	return wantarray ? @list : \@list;
 }
 
@@ -361,26 +368,26 @@ subtest '(f) a pinned version bosh.io does not list fails the step' => sub {
 	like($out, qr/1\.647/, 'the error names the pinned version');
 };
 
-subtest '(g) an environment that pins nothing keeps the previous behavior' => sub {
-	my ($hook, $bosh) = stemcell_hook(manifest => {});
+subtest '(g) an environment that pins nothing gets the newest stemcell' => sub {
+	my ($hook, $bosh) = stemcell_hook(manifest => {}, bosh => {bosh_io => ['1.715', '1.647']});
 	$fell_back = 0;
 	my ($result, $out) = capture(sub { $hook->upload_stemcells });
 
-	ok($result, 'the step reports what the previous behavior returned');
-	is($fell_back, 1, 'the previous behavior runs');
-	is_deeply($bosh->{uploads}, [], 'the kit uploads nothing itself');
+	ok($result, 'the step succeeds');
+	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.715'], 'the newest stemcell bosh.io lists is uploaded');
+	is($fell_back, 0, "Genesis' own upload_stemcells, which counts any stemcell as present, is not used");
 	like($out, qr/pins no stemcell version/, 'the output says no version is pinned');
 	like($out, qr/newest/, 'the output says the newest stemcell is used instead');
 };
 
 subtest "(h) a version of 'latest' is not a pin" => sub {
-	my ($hook, $bosh) = stemcell_hook(manifest => {
-		stemcells => [{alias => 'default', os => 'ubuntu-noble', version => 'latest'}],
-	});
-	$fell_back = 0;
+	my ($hook, $bosh) = stemcell_hook(
+		manifest => {stemcells => [{alias => 'default', os => 'ubuntu-noble', version => 'latest'}]},
+		bosh     => {bosh_io => ['1.715', '1.647']},
+	);
 	my ($result, $out) = capture(sub { $hook->upload_stemcells });
 
-	is($fell_back, 1, 'the previous behavior runs');
+	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.715'], 'the newest stemcell is uploaded');
 	like($out, qr/pins no stemcell version/, 'the output says no version is pinned');
 	like($out, qr/ubuntu-noble.*'latest'/, "the output names the os and its 'latest' version");
 
@@ -393,7 +400,7 @@ subtest "(h) a version of 'latest' is not a pin" => sub {
 	);
 	$fell_back = 0;
 	($result, $out) = capture(sub { $hook->upload_stemcells });
-	is($fell_back, 0, 'one pinned os is enough to skip the previous behavior');
+	is($fell_back, 0, "Genesis' own upload_stemcells is not used");
 	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.647'], 'only the pinned os is uploaded');
 	like($out, qr/ubuntu-jammy/, 'the os without a pin is named in the output');
 };
@@ -438,6 +445,91 @@ subtest '(j) a failed pinned upload names the exact retry command' => sub {
 		'the summary gives the command the step named');
 	unlike($out, qr/retry with\s+genesis test-env do upload-stemcells\s*$/m,
 		'and not the generic addon retry');
+};
+
+subtest '(k) stemcells some CPIs cannot use are flagged' => sub {
+	my ($hook, $bosh) = stemcell_hook(
+		manifest => $DIRECTOR_DEPLOYED,
+		bosh     => {bosh_io => ['1.715', '1.647'], cpis => ['z1', 'z2'], on_director => {
+			'ubuntu-noble@1.647' => ['z1', 'z2'],
+			'ubuntu-noble@1.715' => ['<default>'],
+			'ubuntu-noble@1.700' => ['z1'],
+			'ubuntu-noble@1.690' => ['<default>', 'z1', 'z2'],
+		}},
+	);
+	my ($result, $out) = capture(sub { $hook->upload_stemcells });
+	my $flat = flat($out);
+
+	ok($result, 'the step still succeeds');
+	like($flat, qr{genesis test-env bosh --self delete-stemcell bosh-openstack-kvm-ubuntu-noble/1\.715},
+		'a stemcell registered for the default CPI only is flagged with the command that deletes it');
+	like($flat, qr{genesis test-env bosh --self delete-stemcell bosh-openstack-kvm-ubuntu-noble/1\.700},
+		'a stemcell registered for some of the CPIs is flagged');
+	like($flat, qr{1\.700\b.*?\bz2\b}, 'the CPI it is missing from is named');
+	unlike($flat, qr{delete-stemcell \S+/1\.(?:647|690)\b},
+		'a stemcell registered for every CPI is not flagged');
+	is_deeply([grep {$_->[0] eq 'delete-stemcell'} @{$bosh->{executed}}], [], 'nothing is deleted');
+
+	($hook, $bosh) = stemcell_hook(
+		manifest => $DIRECTOR_DEPLOYED,
+		bosh     => {bosh_io => ['1.647'], cpis => ['z1', 'z2'],
+		             on_director => {'ubuntu-noble@1.647' => ['<default>']}},
+	);
+	($result, $out) = capture(sub { $hook->upload_stemcells });
+	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.647'], 'a pin registered for the default CPI only is uploaded');
+	unlike($out, qr/delete-stemcell/, 'and is not flagged, since the upload registers it for every CPI');
+
+	($hook, $bosh) = stemcell_hook(
+		manifest => $DIRECTOR_DEPLOYED,
+		bosh     => {on_director => {'ubuntu-noble@1.647' => ['<default>'], 'ubuntu-noble@1.715' => ['<default>']}},
+	);
+	($result, $out) = capture(sub { $hook->upload_stemcells });
+	unlike($out, qr/delete-stemcell/, 'a director with no named CPIs has nothing to flag');
+
+	($hook, $bosh) = stemcell_hook(
+		manifest   => $CREATE_ENV,
+		create_env => 1,
+		bosh       => {cpis => ['z1'], on_director => {'ubuntu-noble@1.647' => ['z1'], 'ubuntu-noble@1.715' => ['<default>']}},
+	);
+	($result, $out) = capture(sub { $hook->upload_stemcells });
+	like(flat($out), qr{genesis test-env bosh delete-stemcell bosh-openstack-kvm-ubuntu-noble/1\.715},
+		'a create-env director is targeted without --self');
+};
+
+subtest '(l) without a pin, only a stemcell on every CPI counts as present' => sub {
+	my ($hook, $bosh) = stemcell_hook(
+		manifest => {},
+		bosh     => {bosh_io => ['1.715', '1.647'], cpis => ['z1', 'z2'],
+		             on_director => {'ubuntu-noble@1.715' => ['<default>'], 'ubuntu-noble@1.700' => ['z1']}},
+	);
+	$fell_back = 0;
+	my ($result, $out) = capture(sub { $hook->upload_stemcells });
+	ok($result, 'the step succeeds');
+	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.715'],
+		'a director holding only stranded stemcells gets the newest one');
+	is($fell_back, 0, "Genesis' own upload_stemcells is not used");
+	like($out, qr/delete-stemcell/, 'the stranded stemcells are flagged');
+
+	($hook, $bosh) = stemcell_hook(
+		manifest => {},
+		bosh     => {bosh_io => ['1.715'], cpis => ['z1', 'z2'],
+		             on_director => {'ubuntu-noble@1.647' => ['z1', 'z2']}},
+	);
+	($result, $out) = capture(sub { $hook->upload_stemcells });
+	ok($result, 'the step succeeds');
+	is_deeply($bosh->{uploads}, [], 'a stemcell on every CPI counts as present');
+	like($out, qr/found 1 usable stemcell/, 'the output says so');
+
+	($hook, $bosh) = stemcell_hook(
+		manifest => {},
+		bosh     => {bosh_io => ['1.715'], on_director => {'ubuntu-noble@1.647' => ['<default>']}},
+	);
+	capture(sub { $hook->upload_stemcells });
+	is_deeply($bosh->{uploads}, [], 'without named CPIs, any stemcell counts as present');
+
+	($hook, $bosh) = stemcell_hook(manifest => {}, bosh => {bosh_io => []});
+	($result, $out) = capture(sub { $hook->upload_stemcells });
+	ok(defined($result) && !$result, 'the step fails when bosh.io lists nothing to upload');
 };
 
 done_testing;

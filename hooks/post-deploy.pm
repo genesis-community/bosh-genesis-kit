@@ -713,7 +713,13 @@ sub upload_runtime_config_releases {
 # version, this uploads exactly that version for each pinned os, and never
 # the newest one in its place.  A pinned version that is already on the
 # director for every CPI it knows is left alone.  Only when the environment
-# pins nothing does this fall back to Genesis' behavior, and it says so.
+# pins nothing does this upload the newest stemcell, through
+# _upload_newest_stemcell, and it says so.
+#
+# On a director with named CPIs, a stemcell counts as present only when it
+# is registered for every one of them.  One registered for the default CPI
+# only, which is what an upload made before the cpi config leaves behind,
+# or for some of the CPIs, is flagged by _warn_partial_stemcells.
 #
 # The pins come from _pinned_stemcells.  A pin that carries a URL, which is
 # the director's own stemcell on a create-env manifest, is uploaded from
@@ -726,43 +732,45 @@ sub upload_runtime_config_releases {
 # Like Genesis, this returns 1 on success, 0 on failure, and undef when an
 # operator declines the interactive prompt.
 sub upload_stemcells {
-	my ($self, @args) = @_;
+	my ($self) = @_;
 	return unless $self->deploy_successful;
 	my $env = $self->env;
 
 	my ($pins, $loose) = $self->_pinned_stemcells;
+	my $bosh = $env->get_target_bosh({self => 1});
+	$env->notify("checking the stemcells on the BOSH director");
+
+	# The cpi config was uploaded by an earlier step of this same hook, so
+	# the director's CPIs are read afresh.
+	my %on_director = $bosh->stemcells;
+	my @cpis = $bosh->can('cpis') ? $bosh->cpis(refresh => 1) : ();
+
+	my (@wanted, %wanted);
+	for my $pin (@$pins) {
+		my $id = _pin_id($pin);
+		if (defined $id && _on_every_cpi($on_director{$id}, \@cpis)) {
+			info("[[  - >>pinned stemcell #C{%s} is already on the director", _pin_label($pin));
+			next;
+		}
+		push @wanted, $pin;
+		$wanted{$id} = 1 if defined $id;
+	}
+	$self->_warn_partial_stemcells(\%on_director, \@cpis, \%wanted);
+
 	unless (@$pins) {
 		info(
 			"[[  - >>This environment pins no stemcell version (%s), so the newest ".
-			"stemcell bosh.io lists is uploaded if the director has none.",
+			"stemcell bosh.io lists is uploaded if the director has no usable one.",
 			@$loose ? join(', ', @$loose) : 'its manifest names no stemcell'
 		);
-		return $self->SUPER::upload_stemcells(@args);
+		return $self->_upload_newest_stemcell($bosh, \%on_director, \@cpis);
 	}
 
-	my $bosh = $env->get_target_bosh({self => 1});
-	$env->notify("checking the director for the stemcells this environment pins");
 	info(
 		"[[  - >>#Y{not uploading} %s, because it pins no exact version; upload one ".
 		"with #C{%s do upload-stemcells}",
 		$_, scalar $env->get_call_path_with_env
 	) for @$loose;
-
-	my %on_director = $bosh->stemcells;
-	my @cpis = $bosh->can('cpis') ? $bosh->cpis : ();
-	my @wanted;
-	for my $pin (@$pins) {
-		my $found = (defined $pin->{os} && defined $pin->{version})
-			? $on_director{"$pin->{os}\@$pin->{version}"}
-			: undef;
-		my %has = map {($_ => 1)} @{($found // {})->{cpis} // []};
-		my @missing = grep {!$has{$_}} @cpis;
-		if ($found && !@missing) {
-			info("[[  - >>pinned stemcell #C{%s} is already on the director", _pin_label($pin));
-			next;
-		}
-		push @wanted, $pin;
-	}
 	return 1 unless @wanted;
 
 	if (in_controlling_terminal && $self->{interactive}) {
@@ -790,6 +798,129 @@ sub upload_stemcells {
 }
 
 # }}}
+# _upload_newest_stemcell - Upload the newest stemcell when none is usable {{{
+#
+# What Genesis' own upload_stemcells does for an environment that pins no
+# version, except that a stemcell counts as present only when it is
+# registered for every CPI the director knows.  Genesis counts any stemcell,
+# so a director whose only stemcell was uploaded before its cpi config
+# would get none it can use.  Interactively, the operator is asked first and
+# picks the version; otherwise the newest stemcell bosh.io lists is used.
+#
+# Returns 1 on success, 0 on failure, and undef when the operator declines.
+sub _upload_newest_stemcell {
+	my ($self, $bosh, $on_director, $cpis) = @_;
+	my $env = $self->env;
+
+	my @usable = grep {_on_every_cpi($_, $cpis)} values %$on_director;
+	if (@usable) {
+		info("[[  - >>found %d usable %s on the BOSH director",
+			scalar(@usable), @usable == 1 ? 'stemcell' : 'stemcells');
+		return 1;
+	}
+
+	if (in_controlling_terminal && $self->{interactive}) {
+		return unless prompt_for_boolean(
+			"[[  - >>no usable stemcell found on the BOSH director. Do you want to upload a stemcell? [y|n] ",
+			1
+		);
+	}
+
+	my $type = scalar $env->lookup('bosh-configs.stemcells.type', undef);
+	my @available = $bosh->available_stemcells(env => $env, all => 1, type => $type);
+	unless (@available) {
+		error("No available stemcells found for the IaaS %s", $env->iaas);
+		return 0;
+	}
+
+	my $selected = $available[0]; # the newest is first
+	if ($self->{interactive}) {
+		require Service::BOSH::Stemcell;
+		$selected = Service::BOSH::Stemcell->select_stemcell(stemcells => \@available, type => $type);
+		return unless $selected;
+	}
+
+	info("[[  - >>uploading stemcell #C{%s@%s}...", $selected->{os}, $selected->{version});
+	unless ($selected->upload($bosh, dryrun => 0)) {
+		error("Failed to upload stemcell #C{%s@%s}.", $selected->{os}, $selected->{version});
+		return 0;
+	}
+	return 1;
+}
+
+# }}}
+# _warn_partial_stemcells - Flag stemcells that some of the director's CPIs lack {{{
+#
+# On a director with named CPIs, a stemcell registered for the default CPI
+# only, or for only some of the CPIs, cannot be used by a deployment that
+# names a CPI it lacks, and a deployment that asks for 'latest' can resolve
+# to it and fail its stemcell check.  An upload made before the director had
+# its cpi config leaves such a stemcell behind.  Each one is named with the
+# command that deletes it, and nothing is deleted here.  A stemcell that
+# this step is about to upload again is skipped, since the upload registers
+# it for every CPI.
+sub _warn_partial_stemcells {
+	my ($self, $on_director, $cpis, $uploading) = @_;
+	return unless @$cpis;
+	my $bosh_cmd = $self->_bosh_command;
+	for my $id (sort keys %$on_director) {
+		my $stemcell = $on_director->{$id};
+		next if $uploading->{$id} || _on_every_cpi($stemcell, $cpis);
+		my %has = map {($_ => 1)} @{$stemcell->{cpis} // []};
+		my @missing = grep {!$has{$_}} @$cpis;
+		my @has = grep {$_ ne '<default>'} sort keys %has;
+		my @names = sort keys %{$stemcell->{names} // {}};
+		@names = ($stemcell->{name}) unless @names;
+		for my $name (grep {defined} @names) {
+			warning(
+				"The director holds stemcell #C{%s/%s} for %s only, so a deployment ".
+				"that uses CPI %s cannot use it, and one that asks for 'latest' can ".
+				"resolve to it and fail.  Nothing was deleted.  Once no deployment ".
+				"uses it, delete it with #G{%s delete-stemcell %s/%s}",
+				$name, $stemcell->{version},
+				@has ? 'CPI '.join(', ', @has) : 'the default CPI',
+				join(', ', @missing),
+				$bosh_cmd, $name, $stemcell->{version}
+			);
+		}
+	}
+	return;
+}
+
+# }}}
+# _on_every_cpi - Whether a director stemcell is registered for every CPI {{{
+#
+# A director with no named CPIs registers stemcells for its default CPI,
+# so there any stemcell counts.
+sub _on_every_cpi {
+	my ($stemcell, $cpis) = @_;
+	return 0 unless $stemcell;
+	my %has = map {($_ => 1)} @{$stemcell->{cpis} // []};
+	return !grep {!$has{$_}} @$cpis;
+}
+
+# }}}
+# _pin_id - The os@version key a pin has on the director, if it is known {{{
+sub _pin_id {
+	my ($pin) = @_;
+	return (defined $pin->{os} && defined $pin->{version})
+		? "$pin->{os}\@$pin->{version}"
+		: undef;
+}
+
+# }}}
+# _bosh_command - How an operator runs bosh against this director {{{
+#
+# A create-env director is the environment's own target, and one deployed
+# by another director is reached with --self.
+sub _bosh_command {
+	my ($self) = @_;
+	my $env = $self->env;
+	return join(' ', scalar($env->get_call_path_with_env), 'bosh',
+		($env->use_create_env ? () : '--self'));
+}
+
+# }}}
 # _pin_retry_command - The command that uploads one pin by hand {{{
 #
 # A URL pin is uploaded from its URL with its sha1, through bosh itself.  A
@@ -808,7 +939,7 @@ sub _pin_retry_command {
 	my $remote = $url =~ m{^https?://};
 	$url =~ s{^file://}{} unless $remote;
 	return join(' ',
-		$cmd, 'bosh', ($env->use_create_env ? () : '--self'), 'upload-stemcell',
+		$self->_bosh_command, 'upload-stemcell',
 		(($remote && defined $pin->{sha1}) ? ('--sha1', $pin->{sha1}) : ()),
 		$url
 	);
