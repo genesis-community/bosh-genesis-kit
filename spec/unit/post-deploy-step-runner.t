@@ -64,6 +64,27 @@ for my $m (qw/step_a step_b step_c step_d/) {
 
 package main;
 
+# quietly runs the kit's step runner with its output captured, so the
+# notices it prints, such as a skip, stay out of the TAP stream.  Returns
+# the report, and in list context the output as well.
+my $last_output = '';
+sub quietly {
+	my ($hook, @steps) = @_;
+	my $out = '';
+	my ($report, $ok, $err);
+	{
+		local *STDOUT;
+		local *STDERR;
+		open(STDOUT, '>',  \$out) or die "cannot capture STDOUT: $!";
+		open(STDERR, '>>', \$out) or die "cannot capture STDERR: $!";
+		$ok = eval { $report = $hook->_run_post_deploy_steps(@steps); 1 };
+		$err = $@;
+	}
+	$last_output = $out =~ s/\e\[[0-9;]*m//gr;
+	die $err unless $ok;
+	return wantarray ? ($report, $last_output) : $report;
+}
+
 sub steps {
 	# Convenience: build step hashrefs with defaults, so tests only spell
 	# out what they are about.
@@ -78,7 +99,7 @@ sub steps {
 # (1) every step succeeds: all run in declared order, nothing reported.
 {
 	my $hook = Test::FakeHook->new(returns => {step_a => 1, step_b => 1});
-	my $report = $hook->_run_post_deploy_steps(steps(
+	my $report = quietly($hook, steps(
 		{id => 'a', method => 'step_a'},
 		{id => 'b', method => 'step_b', needs => {a => 'skip'}},
 	));
@@ -92,7 +113,7 @@ sub steps {
 #     reported with the step it was blocked by and its retry command.
 {
 	my $hook = Test::FakeHook->new(returns => {step_a => 0, step_c => 1});
-	my $report = $hook->_run_post_deploy_steps(steps(
+	my $report = quietly($hook, steps(
 		{id => 'a', method => 'step_a'},
 		{id => 'b', method => 'step_b', needs => {a => 'skip'}},
 		{id => 'c', method => 'step_c'},
@@ -104,13 +125,15 @@ sub steps {
 	is($report->{skipped}[0]{because}, 'a', 'skip names the blocking step');
 	is($report->{skipped}[0]{retry}, '%s retry-b',
 		'skipped step keeps its retry command for the operator');
+	like($last_output, qr/not running the label-b, because the label-a did not succeed/,
+		'the skip is announced when it happens');
 }
 
 # (3) skips propagate: a step whose prerequisite was skipped is blocked
 #     for the same root cause.
 {
 	my $hook = Test::FakeHook->new(returns => {step_a => 0});
-	my $report = $hook->_run_post_deploy_steps(steps(
+	my $report = quietly($hook, steps(
 		{id => 'a', method => 'step_a'},
 		{id => 'b', method => 'step_b', needs => {a => 'skip'}},
 		{id => 'c', method => 'step_c', needs => {b => 'skip'}},
@@ -123,7 +146,7 @@ sub steps {
 # (4) noop (undef) is not failure and never blocks.
 {
 	my $hook = Test::FakeHook->new(returns => {step_a => undef, step_b => 1});
-	my $report = $hook->_run_post_deploy_steps(steps(
+	my $report = quietly($hook, steps(
 		{id => 'a', method => 'step_a'},
 		{id => 'b', method => 'step_b', needs => {a => 'skip'}},
 	));
@@ -135,7 +158,7 @@ sub steps {
 # (5) run policy: soft dependency runs anyway, with a note for the report.
 {
 	my $hook = Test::FakeHook->new(returns => {step_a => 0, step_b => 1});
-	my $report = $hook->_run_post_deploy_steps(steps(
+	my $report = quietly($hook, steps(
 		{id => 'a', method => 'step_a'},
 		{id => 'b', method => 'step_b', needs => {a => 'run'}},
 	));
@@ -150,7 +173,7 @@ sub steps {
 #     everything after it are reported as not run.
 {
 	my $hook = Test::FakeHook->new(returns => {step_a => 0});
-	my $report = $hook->_run_post_deploy_steps(steps(
+	my $report = quietly($hook, steps(
 		{id => 'a', method => 'step_a'},
 		{id => 'b', method => 'step_b', needs => {a => 'abort'}},
 		{id => 'c', method => 'step_c'},
@@ -175,7 +198,7 @@ sub steps {
 	my $report;
 	local $@;
 	my $lived = eval {
-		$report = $hook->_run_post_deploy_steps(steps(
+		$report = quietly($hook, steps(
 			{id => 'a', method => 'step_a'},
 			{id => 'b', method => 'step_b', needs => {a => 'skip'}},
 			{id => 'c', method => 'step_c'},
@@ -195,7 +218,7 @@ sub steps {
 {
 	my $hook = Test::FakeHook->new(dies => {step_a => "Interrupted by user\n"});
 	local $@;
-	eval { $hook->_run_post_deploy_steps(steps(
+	eval { quietly($hook, steps(
 		{id => 'a', method => 'step_a'},
 		{id => 'c', method => 'step_c'},
 	)); 1 };
@@ -207,19 +230,19 @@ sub steps {
 {
 	my $hook = Test::FakeHook->new;
 	local $@;
-	eval { $hook->_run_post_deploy_steps(steps(
+	eval { quietly($hook, steps(
 		{id => 'a', method => 'step_a', needs => {b => 'skip'}},
 		{id => 'b', method => 'step_b'},
 	)); 1 };
 	like($@, qr/\bearlier\b/i, 'needs must reference an earlier step');
 
-	eval { $hook->_run_post_deploy_steps(steps(
+	eval { quietly($hook, steps(
 		{id => 'a', method => 'step_a'},
 		{id => 'b', method => 'step_b', needs => {a => 'maybe'}},
 	)); 1 };
 	like($@, qr/\bpolicy\b/i, 'unknown edge policy is rejected');
 
-	eval { $hook->_run_post_deploy_steps(steps(
+	eval { quietly($hook, steps(
 		{id => 'a', method => 'step_a'},
 		{id => 'a', method => 'step_b'},
 	)); 1 };

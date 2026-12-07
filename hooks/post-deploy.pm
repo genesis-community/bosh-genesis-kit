@@ -771,6 +771,7 @@ sub upload_stemcells {
 		"with #C{%s do upload-stemcells}",
 		$_, scalar $env->get_call_path_with_env
 	) for @$loose;
+	$self->_warn_os_mismatch($pins);
 	return 1 unless @wanted;
 
 	if (in_controlling_terminal && $self->{interactive}) {
@@ -781,20 +782,58 @@ sub upload_stemcells {
 		), 1);
 	}
 
-	my $type = $env->lookup('bosh-configs.stemcells.type', undef);
-	my @retries;
+	# Each pin is uploaded inside its own eval, because Genesis bails when
+	# bosh.io can't be reached, and one failed pin must not keep the rest
+	# from uploading.  Every failure is reported together at the end.
+	my $type = scalar $env->lookup('bosh-configs.stemcells.type', undef);
+	my @failed;
 	for my $pin (@wanted) {
 		info("[[  - >>uploading pinned stemcell #C{%s} (%s)...", _pin_label($pin), $pin->{source});
-		next if defined $pin->{url}
-			? $self->_upload_stemcell_url($bosh, $pin)
-			: $self->_upload_stemcell_version($bosh, $pin, $type);
-		my $retry = $self->_pin_retry_command($pin);
-		info("[[    >>once the cause is fixed, retry with #G{%s}", $retry);
-		push @retries, $retry;
+		next if eval {
+			defined $pin->{url}
+				? $self->_upload_stemcell_url($bosh, $pin)
+				: $self->_upload_stemcell_version($bosh, $pin, $type);
+			1;
+		};
+		my $error = $@ || "unknown error\n";
+		die $error if $error =~ /^(?:Interrupted by user|Terminated|Hung up|Quit)\s*$/;
+		$error = "$error" =~ s/\e\[[0-9;]*m//gr =~ s/\[FATAL\]\s*//gr =~ s/\s+/ /gr =~ s/^ | $//gr;
+		push @failed, {pin => $pin, error => $error, retry => $self->_pin_retry_command($pin)};
 	}
-	return 1 unless @retries;
-	$self->{step_retries} = \@retries;
+	return 1 unless @failed;
+
+	error(
+		"%s did not upload:\n%s",
+		@wanted == 1 ? 'The pinned stemcell' : sprintf('%d of %d pinned stemcells', scalar(@failed), scalar(@wanted)),
+		join("\n", map {
+			sprintf("[[  - >>%s: %s\n[[    >>retry with #G{%s}", _pin_label($_->{pin}), $_->{error}, $_->{retry})
+		} @failed)
+	);
+	$self->{step_retries} = [map {$_->{retry}} @failed];
 	return 0;
+}
+
+# }}}
+# _warn_os_mismatch - Flag pins whose os is not bosh-configs.stemcells.os {{{
+#
+# Genesis, and the upload-stemcells addon when it is given no os, use
+# bosh-configs.stemcells.os as the environment's stemcell os.  A pin on
+# another os means the two disagree about which stemcell line this
+# director serves.
+sub _warn_os_mismatch {
+	my ($self, $pins) = @_;
+	my $os = scalar $self->env->lookup('bosh-configs.stemcells.os', undef);
+	return unless defined $os && !ref($os) && length($os);
+	my %seen;
+	for my $pinned (grep {defined && $_ ne $os && !$seen{$_}++} map {$_->{os}} @$pins) {
+		warning(
+			"bosh-configs.stemcells.os is #C{%s}, but this environment pins a #C{%s} ".
+			"stemcell.  Genesis and the upload-stemcells addon use #C{%s} when no os is ".
+			"named, so set bosh-configs.stemcells.os to #C{%s}, or remove it.",
+			$os, $pinned, $os, $pinned
+		);
+	}
+	return;
 }
 
 # }}}
@@ -874,17 +913,26 @@ sub _warn_partial_stemcells {
 		for my $name (grep {defined} @names) {
 			warning(
 				"The director holds stemcell #C{%s/%s} for %s only, so a deployment ".
-				"that uses CPI %s cannot use it, and one that asks for 'latest' can ".
+				"on CPI %s cannot use it, and one that asks for 'latest' can ".
 				"resolve to it and fail.  Nothing was deleted.  Once no deployment ".
 				"uses it, delete it with #G{%s delete-stemcell %s/%s}",
 				$name, $stemcell->{version},
-				@has ? 'CPI '.join(', ', @has) : 'the default CPI',
-				join(', ', @missing),
+				@has ? 'CPI '._join_names('and', @has) : 'the default CPI',
+				_join_names('or', @missing),
 				$bosh_cmd, $name, $stemcell->{version}
 			);
 		}
 	}
 	return;
+}
+
+# }}}
+# _join_names - Join names as "a, b, or c", with the given last word {{{
+sub _join_names {
+	my ($word, @names) = @_;
+	return join('', @names) if @names < 2;
+	return "$names[0] $word $names[1]" if @names == 2;
+	return join(', ', @names[0..$#names-1]).", $word $names[-1]";
 }
 
 # }}}
@@ -1088,7 +1136,8 @@ sub _pin_label {
 # Builds the command the way Service::BOSH::Stemcell::upload does.  A remote
 # URL is fetched by the director, and its name and version let the director
 # skip a stemcell it already holds.  A local path, or a file:// URL, is
-# uploaded from where genesis runs.
+# uploaded from where genesis runs.  Returns 1, and dies with the reason
+# when the upload fails.
 sub _upload_stemcell_url {
 	my ($self, $bosh, $pin) = @_;
 	my $url = $pin->{url};
@@ -1101,10 +1150,7 @@ sub _upload_stemcell_url {
 		$url =~ s{^file://}{};
 	}
 	my (undef, $rc) = $bosh->execute({output => 'reveal', interactive => 1}, @cmd, $url);
-	if ($rc) {
-		error("Failed to upload the pinned stemcell #C{%s}.", _pin_label($pin));
-		return 0;
-	}
+	die sprintf("bosh upload-stemcell failed (exit code %s); its output is above.\n", $rc) if $rc;
 	return 1;
 }
 
@@ -1113,27 +1159,44 @@ sub _upload_stemcell_url {
 #
 # Looks the version up among the stemcells bosh.io lists for this IaaS and
 # os.  When bosh.io does not list it, nothing is uploaded, because the
-# newest stemcell is not a stand-in for a pinned one.
+# newest stemcell is not a stand-in for a pinned one.  An empty list most
+# likely means bosh.io's index is unavailable, so that is reported as such
+# rather than as a wrong pin.  Returns 1, and dies with the reason, and the
+# commands that get past it, when the upload fails.
 sub _upload_stemcell_version {
 	my ($self, $bosh, $pin, $type) = @_;
+	my $env = $self->env;
+	my $what = ($type ? "$type " : '').$pin->{os};
+	my $by_hand = sprintf('%s upload-stemcell --sha1 <sha1> <url>', $self->_bosh_command);
 	my @available = $bosh->available_stemcells(
-		env  => $self->env,
+		env  => $env,
 		os   => $pin->{os},
 		type => $type,
 	);
+	unless (@available) {
+		die sprintf(
+			"bosh.io listed no %s stemcells at all for this IaaS, so its index may be ".
+			"unavailable%s, and version %s is not necessarily wrong.  No stemcell was ".
+			"uploaded.  Retry once bosh.io lists stemcells again, or upload the stemcell ".
+			"from another source with %s.\n",
+			$what,
+			$type ? ", or it publishes no $type stemcells for this IaaS (bosh-configs.stemcells.type is $type)" : '',
+			$pin->{version}, $by_hand
+		);
+	}
 	my ($stemcell) = grep {$_->{version} eq $pin->{version}} @available;
 	unless ($stemcell) {
-		error(
-			"bosh.io lists no %s#C{%s} stemcell at version #C{%s} for this IaaS, so no ".
-			"stemcell was uploaded.  Upload it by hand, or pin a version bosh.io lists.",
-			$type ? "$type " : '', $pin->{os}, $pin->{version}
+		die sprintf(
+			"bosh.io lists no %s stemcell at version %s for this IaaS (the newest it ".
+			"lists is %s), so no stemcell was uploaded.  Upload the stemcell from another ".
+			"source with %s, or set params.stemcell_version to a version bosh.io lists ".
+			"and run %s deploy.\n",
+			$what, $pin->{version}, $available[0]{version},
+			$by_hand, scalar $env->get_call_path_with_env
 		);
-		return 0;
 	}
-	unless ($stemcell->upload($bosh, dryrun => 0)) {
-		error("Failed to upload the pinned stemcell #C{%s}.", _pin_label($pin));
-		return 0;
-	}
+	die "bosh upload-stemcell failed; its output is above.\n"
+		unless $stemcell->upload($bosh, dryrun => 0);
 	return 1;
 }
 

@@ -41,6 +41,16 @@
 #   (n) a URL the step cannot read, a file:// URL, and a local path are
 #       uploaded as they are.
 #   (o) a bosh.io URL with no ?v= pins no version, and the output says so.
+#   (p) interactively, the operator is asked before an upload, and
+#       declining is not a failure.
+#   (q) a version of '1.latest' is not a pin.
+#   (r) every pin is tried even when one fails, whether bosh.io is
+#       unreachable or the upload fails, and every failure is reported at
+#       the end with its retry command.
+#   (s) a version bosh.io does not list is reported with the commands that
+#       get past it, and an empty bosh.io list is reported as a likely
+#       outage rather than a wrong pin.
+#   (t) a pin whose os differs from bosh-configs.stemcells.os is flagged.
 use strict;
 use warnings;
 use FindBin;
@@ -57,8 +67,9 @@ sub new { my ($class, %o) = @_; return bless {%o}, $class }
 
 sub upload {
 	my ($self, $bosh, %opts) = @_;
-	push @{$bosh->{uploads}}, "$self->{os}\@$self->{version}";
-	return $bosh->{rc} ? 0 : 1;
+	my $id = "$self->{os}\@$self->{version}";
+	push @{$bosh->{uploads}}, $id;
+	return ($bosh->{rc} || $bosh->{fail_uploads}{$id}) ? 0 : 1;
 }
 
 package Test::FakeBosh;
@@ -72,6 +83,7 @@ sub new {
 		cpis        => $o{cpis} // [],
 		bosh_io     => $o{bosh_io} // [],
 		rc          => $o{rc} // 0,
+		fail_uploads => {map {($_ => 1)} @{$o{fail_uploads} // []}},
 		uploads     => [],
 		executed    => [],
 		listed      => 0,
@@ -90,12 +102,21 @@ sub stemcells {
 
 sub cpis { return @{$_[0]{cpis}} }
 
+# bosh_io is the list of noble versions bosh.io serves, or a hash of such
+# lists by os, where 'unreachable' stands for bosh.io not answering, which
+# Genesis reports by bailing.
 sub available_stemcells {
 	my ($self, %opts) = @_;
 	$self->{listed}++;
+	my $os = $opts{os} // 'ubuntu-noble';
+	my $versions = ref($self->{bosh_io}) eq 'HASH'
+		? $self->{bosh_io}{$os} // []
+		: ($os eq 'ubuntu-noble' ? $self->{bosh_io} : []);
+	die "Unable to reach bosh.io to list stemcells for $os (HTTP status: none).\n"
+		if !ref($versions) && $versions eq 'unreachable';
 	my @list = map {
-		Test::FakeStemcell->new(os => $opts{os} // 'ubuntu-noble', version => $_, type => 'regular')
-	} grep { ($opts{os} // 'ubuntu-noble') eq 'ubuntu-noble' } @{$self->{bosh_io}};
+		Test::FakeStemcell->new(os => $os, version => $_, type => 'regular')
+	} @$versions;
 	return wantarray ? @list : \@list;
 }
 
@@ -606,6 +627,134 @@ subtest '(o) a bosh.io URL with no ?v= pins no version' => sub {
 	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.715'], 'the step treats the environment as unpinned');
 	like(flat($out), qr/pins no stemcell version \(.*bosh-openstack-kvm-ubuntu-noble.*no version/,
 		'the output says the URL names no version');
+};
+
+my $TWO_PINS = {stemcells => [
+	{alias => 'default', os => 'ubuntu-noble', version => '1.647'},
+	{alias => 'jammy',   os => 'ubuntu-jammy', version => '1.400'},
+]};
+
+subtest '(p) the interactive prompt' => sub {
+	no warnings qw(redefine once);
+	my @asked;
+	my $answer = 0;
+	local *Genesis::Hook::PostDeploy::BOSH::in_controlling_terminal = sub { 1 };
+	local *Genesis::Hook::PostDeploy::BOSH::prompt_for_boolean = sub { push @asked, $_[0]; return $answer };
+
+	my ($hook, $bosh) = stemcell_hook(manifest => $DIRECTOR_DEPLOYED, bosh => {bosh_io => ['1.647']});
+	$hook->{interactive} = 1;
+	my ($result) = capture(sub { $hook->upload_stemcells });
+	is(scalar(@asked), 1, 'the operator is asked once');
+	like($asked[0] // '', qr/ubuntu-noble\@1\.647/, 'the prompt names the pinned stemcell');
+	ok(!defined($result), 'declining returns undef, which is not a failure');
+	is_deeply($bosh->{uploads}, [], 'nothing is uploaded');
+
+	$answer = 1;
+	($hook, $bosh) = stemcell_hook(manifest => $DIRECTOR_DEPLOYED, bosh => {bosh_io => ['1.647']});
+	$hook->{interactive} = 1;
+	($result) = capture(sub { $hook->upload_stemcells });
+	ok($result, 'accepting uploads the pin');
+	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.647'], 'the pinned version is uploaded');
+
+	$answer = 0;
+	@asked = ();
+	($hook, $bosh) = stemcell_hook(manifest => {}, bosh => {bosh_io => ['1.715']});
+	$hook->{interactive} = 1;
+	($result) = capture(sub { $hook->upload_stemcells });
+	is(scalar(@asked), 1, 'without a pin the operator is asked too');
+	ok(!defined($result), 'and declining is not a failure');
+	is_deeply($bosh->{uploads}, [], 'nothing is uploaded');
+
+	my $steps = Test::StepsHook->new(outcomes => {stemcells => undef});
+	($result) = capture(sub { $steps->perform });
+	ok($result, 'a declined stemcell upload does not fail the hook');
+};
+
+subtest "(q) a version of '1.latest' is not a pin" => sub {
+	my ($hook, $bosh) = stemcell_hook(
+		manifest => {stemcells => [{alias => 'default', os => 'ubuntu-noble', version => '1.latest'}]},
+		bosh     => {bosh_io => ['1.715', '1.647']},
+	);
+	my ($result, $out) = capture(sub { $hook->upload_stemcells });
+	like($out, qr/pins no stemcell version \(ubuntu-noble at '1\.latest'\)/, 'the output says it pins nothing');
+	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.715'], 'the newest stemcell is uploaded');
+};
+
+subtest '(r) every pin is tried, and every failure is reported' => sub {
+	my ($hook, $bosh) = stemcell_hook(
+		manifest => $TWO_PINS,
+		bosh     => {bosh_io => {'ubuntu-noble' => ['1.647'], 'ubuntu-jammy' => ['1.400']},
+		             fail_uploads => ['ubuntu-noble@1.647']},
+	);
+	my ($result, $out) = capture(sub { $hook->upload_stemcells });
+	ok(defined($result) && !$result, 'one failed pin fails the step');
+	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.647', 'ubuntu-jammy@1.400'], 'the pin after it is still uploaded');
+	is_deeply($hook->{step_retries}, ['genesis test-env do upload-stemcells ubuntu-noble@1.647'],
+		'only the failed pin is retried');
+	like(flat($out), qr/1 of 2 pinned stemcells did not upload: - ubuntu-noble\@1\.647: .*? retry with genesis test-env do upload-stemcells ubuntu-noble\@1\.647/,
+		'the failures are reported together at the end');
+
+	($hook, $bosh) = stemcell_hook(
+		manifest => $TWO_PINS,
+		bosh     => {bosh_io => {'ubuntu-noble' => 'unreachable', 'ubuntu-jammy' => ['1.400']}},
+	);
+	($result, $out) = capture(sub { $hook->upload_stemcells });
+	ok(defined($result) && !$result, 'bosh.io being unreachable fails the step without dying');
+	is_deeply($bosh->{uploads}, ['ubuntu-jammy@1.400'], 'the other pin is still uploaded');
+	like(flat($out), qr/ubuntu-noble\@1\.647: Unable to reach bosh\.io.*? retry with genesis test-env do upload-stemcells ubuntu-noble\@1\.647/,
+		'the error and the retry command are reported');
+
+	($hook, $bosh) = stemcell_hook(
+		manifest   => {
+			%$CREATE_ENV,
+			stemcells => [{alias => 'default', os => 'ubuntu-noble', version => '1.700'}],
+		},
+		create_env => 1,
+		bosh       => {bosh_io => ['1.700'], rc => 1},
+	);
+	($result, $out) = capture(sub { $hook->upload_stemcells });
+	is(scalar(@{$hook->{step_retries}}), 2, 'a failed URL upload and a failed version upload are both reported');
+};
+
+subtest '(s) a version bosh.io does not list' => sub {
+	my ($hook, $bosh) = stemcell_hook(manifest => $DIRECTOR_DEPLOYED, bosh => {bosh_io => ['1.715', '1.700']});
+	my ($result, $out) = capture(sub { $hook->upload_stemcells });
+	my $flat = flat($out);
+	ok(defined($result) && !$result, 'the step fails');
+	like($flat, qr/bosh\.io lists no ubuntu-noble stemcell at version 1\.647/, 'the error names the pin');
+	like($flat, qr/genesis test-env bosh --self upload-stemcell --sha1 <sha1> <url>/,
+		'the error gives the command that uploads it from another source');
+	unlike($flat, qr/index may be unavailable/, 'a list without the version is not blamed on bosh.io');
+
+	($hook, $bosh) = stemcell_hook(manifest => $DIRECTOR_DEPLOYED, bosh => {bosh_io => []});
+	($result, $out) = capture(sub { $hook->upload_stemcells });
+	$flat = flat($out);
+	ok(defined($result) && !$result, 'an empty list fails the step');
+	like($flat, qr/bosh\.io listed no ubuntu-noble stemcells at all.*?index may be unavailable/,
+		'an empty list is reported as a likely outage');
+	like($flat, qr/retry with genesis test-env do upload-stemcells ubuntu-noble\@1\.647/,
+		'the error gives the retry command');
+	is_deeply($bosh->{uploads}, [], 'nothing is uploaded');
+};
+
+subtest '(t) a pin whose os differs from bosh-configs.stemcells.os' => sub {
+	my ($hook, $bosh) = stemcell_hook(
+		manifest => $DIRECTOR_DEPLOYED,
+		params   => {'bosh-configs' => {stemcells => {os => 'ubuntu-jammy'}}},
+		bosh     => {bosh_io => ['1.647']},
+	);
+	my ($result, $out) = capture(sub { $hook->upload_stemcells });
+	like(flat($out), qr/bosh-configs\.stemcells\.os is ubuntu-jammy, but .*?ubuntu-noble/,
+		'the mismatch is flagged');
+	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.647'], 'the pin is still uploaded');
+
+	($hook, $bosh) = stemcell_hook(
+		manifest => $DIRECTOR_DEPLOYED,
+		params   => {'bosh-configs' => {stemcells => {os => 'ubuntu-noble'}}},
+		bosh     => {bosh_io => ['1.647']},
+	);
+	($result, $out) = capture(sub { $hook->upload_stemcells });
+	unlike($out, qr/bosh-configs\.stemcells\.os/, 'a matching os is not flagged');
 };
 
 done_testing;
