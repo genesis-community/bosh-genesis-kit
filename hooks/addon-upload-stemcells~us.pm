@@ -194,11 +194,13 @@ sub perform {
 #
 # Returns the os and the version an argument names, with the os undef when
 # it names none, so the default os applies.  The version is 'latest' or an
-# exact version number.  Returns an empty list for anything else, which the
-# caller treats as a file.
+# exact version number, which can be a whole number, as older stemcell
+# lines used and as the post-deploy stemcell step accepts as a pin.
+# Returns an empty list for anything else, which the caller treats as a
+# file.
 sub _parse_stemcell_arg {
 	my ($arg) = @_;
-	return () unless defined $arg && $arg =~ m#^(?:(.*)@)?(latest|\d+(?:\.\d+)+)$#;
+	return () unless defined $arg && $arg =~ m#^(?:(.*)@)?(latest|\d+(?:\.\d+)*)$#;
 	return (($1 // '') eq '' ? undef : $1, $2);
 }
 

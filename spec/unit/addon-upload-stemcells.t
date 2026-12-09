@@ -12,6 +12,8 @@
 #   (c) 'latest' is accepted with or without an os.
 #   (d) anything else is not a version.
 #   (e) perform() uploads <os>@<version> for that os.
+#   (f) a whole-number version, which the post-deploy step treats as a pin,
+#       is a version here too, so the retry command it names is accepted.
 use strict;
 use warnings;
 use FindBin;
@@ -39,7 +41,23 @@ subtest "(c) 'latest'" => sub {
 
 subtest '(d) not a version' => sub {
 	is_deeply([$parse->($_)], [], "'$_' is not a version")
-		for ('1', '1x647', 'stemcell.tgz', 'ubuntu-noble', '');
+		for ('1x647', '1.', '1..647', 'stemcell.tgz', 'ubuntu-noble', '');
+};
+
+subtest '(f) a whole-number version' => sub {
+	is_deeply([$parse->('3586')], [undef, '3586'], 'bare');
+	is_deeply([$parse->('ubuntu-trusty@3586')], ['ubuntu-trusty', '3586'], 'with an os');
+
+	# The post-deploy step's pin pattern and retry command, side by side.
+	require "$FindBin::Bin/../../hooks/post-deploy.pm";
+	for my $version ('3586', '1.647', '1.647.2') {
+		my $retry = Genesis::Hook::PostDeploy::BOSH::_pin_retry_command(
+			bless({env => Test::RetryEnv->new}, 'Genesis::Hook::PostDeploy::BOSH'),
+			{os => 'ubuntu-noble', version => $version});
+		my ($arg) = $retry =~ /upload-stemcells (\S+)$/;
+		is_deeply([$parse->($arg // '')], ['ubuntu-noble', $version],
+			"the step's retry for version $version is accepted");
+	}
 };
 
 # --- perform() with test doubles ---------------------------------------
@@ -74,6 +92,11 @@ sub stemcell_os     { return 'ubuntu-noble' }
 sub lookup          { return undef }
 sub iaas            { return 'openstack' }
 sub notify          { return 1 }
+
+package Test::RetryEnv;
+
+sub new                    { return bless {}, shift }
+sub get_call_path_with_env { return 'genesis test-env' }
 
 package main;
 
