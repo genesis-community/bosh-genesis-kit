@@ -191,7 +191,8 @@ subtest 'a failed stemcell upload fails the hook' => sub {
 
 	ok(!$result, 'perform() reports failure so genesis bails instead of exiting zero');
 	like($out, qr/stemcell/i, 'the failure names the step');
-	like($out, qr/upload-stemcells/, 'the failure names the command that retries it');
+	like($out =~ s/\e\[[0-9;]*m//gr =~ s/\s+/ /gr, qr/stemcell upload - retry with genesis test-env deploy/,
+		'the failure names the command that retries it, which is a deploy when the step names no pin');
 };
 
 subtest 'a declined or skipped step is not a failure' => sub {

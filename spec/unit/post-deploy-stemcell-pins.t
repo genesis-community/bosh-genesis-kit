@@ -57,6 +57,10 @@
 #   (u) the stemcells some CPIs lack are checked after the uploads, and no
 #       stemcell the step uploads, or tries to upload, is flagged for
 #       deletion, even when the step cannot read its name.
+#   (v) while the environment pins a version, nothing the step or the hook
+#       prints points at the upload-stemcells addon without a version, which
+#       offers the newest stemcell first: not a step that dies before it
+#       uploads, not the usage text, and not an os that pins no version.
 use strict;
 use warnings;
 use FindBin;
@@ -91,6 +95,7 @@ sub new {
 	my ($class, %o) = @_;
 	return bless {
 		url_ids     => $o{url_ids} // {},
+		stemcells_die => $o{stemcells_die},
 		on_director => $o{on_director} // {},
 		cpis        => $o{cpis} // [],
 		bosh_io     => $o{bosh_io} // [],
@@ -104,6 +109,7 @@ sub new {
 
 sub stemcells {
 	my ($self) = @_;
+	die "Could not reach the BOSH director\n" if $self->{stemcells_die};
 	my %h = map {
 		my ($os, $v) = split /@/, $_;
 		($_ => {id => $_, os => $os, version => $v, cpis => $self->{on_director}{$_},
@@ -217,7 +223,7 @@ our @ISA = ('Genesis::Hook::PostDeploy::BOSH');
 sub new {
 	my ($class, %o) = @_;
 	return bless {
-		env      => Test::FakeEnv->new,
+		env      => Test::FakeEnv->new(manifest => $o{manifest}),
 		rc       => 0,
 		outcomes => $o{outcomes} // {},
 		called   => [],
@@ -456,6 +462,9 @@ subtest "(h) a version of 'latest' is not a pin" => sub {
 	is($fell_back, 0, "Genesis' own upload_stemcells is not used");
 	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.647'], 'only the pinned os is uploaded');
 	like($out, qr/ubuntu-jammy/, 'the os without a pin is named in the output');
+	like(flat($out), qr/genesis test-env do upload-stemcells ubuntu-jammy\@<version>/,
+		'and the command that uploads it asks for a version of that os');
+	unlike(flat($out), qr/do upload-stemcells(?! ubuntu-)/, 'and never for the newest stemcell');
 };
 
 subtest '(i) a blocked stemcell step is retried with a deploy' => sub {
@@ -875,6 +884,43 @@ subtest '(u) nothing the step uploads is flagged for deletion' => sub {
 	($result, $out) = capture(sub { $hook->upload_stemcells });
 	ok(!defined($result), 'declining the upload is not a failure');
 	unlike(flat($out), qr{delete-stemcell \S+/1\.647\b}, 'and the pin the operator declined is not offered for deletion');
+};
+
+subtest '(v) no retry points at the unversioned addon while a version is pinned' => sub {
+	# The kit's own stemcell step, run alone, so without its cpi-config need.
+	my ($stems) = grep {$_->{id} eq 'stemcells'} Genesis::Hook::PostDeploy::BOSH->_post_deploy_steps;
+	$stems = {%$stems, needs => {}};
+	my ($hook) = stemcell_hook(manifest => $TWO_PINS, bosh => {stemcells_die => 1});
+	my ($report) = capture(sub { $hook->_run_post_deploy_steps($stems) });
+	is_deeply($report->{failed}[0]{retries}, [
+		'genesis test-env do upload-stemcells ubuntu-noble@1.647',
+		'genesis test-env do upload-stemcells ubuntu-jammy@1.400',
+	], 'a step that dies before it uploads is retried with every pin');
+
+	($hook) = stemcell_hook(manifest => {}, bosh => {stemcells_die => 1});
+	($report) = capture(sub { $hook->_run_post_deploy_steps($stems) });
+	is_deeply($report->{failed}[0]{retries}, ['genesis test-env do upload-stemcells'],
+		'without a pin, it is retried with the addon, as before');
+
+	($hook) = stemcell_hook(manifest => $DIRECTOR_DEPLOYED, bosh => {bosh_io => ['1.647']});
+	capture(sub { $hook->upload_stemcells });
+	ok(!exists $hook->{step_retries}, 'a step that succeeds leaves no retry behind');
+
+	is(sprintf($stems->{retry}, 'genesis test-env'), 'genesis test-env deploy',
+		"when the step can't name its own retry, the retry is a deploy");
+
+	my $steps = Test::StepsHook->new(manifest => $DIRECTOR_DEPLOYED, outcomes => {stemcells => 0});
+	my ($result, $out) = capture(sub { $steps->perform });
+	my $flat = flat($out);
+	like($flat, qr/deploy uploads the stemcell this environment pins.*?genesis test-env do upload-stemcells ubuntu-noble\@1\.647/i,
+		'the usage text names the pinned version');
+	unlike($flat, qr/do upload-stemcells(?! ubuntu-noble\@1\.647)/,
+		'and nothing names the addon without it');
+
+	$steps = Test::StepsHook->new(manifest => {}, outcomes => {stemcells => 0});
+	($result, $out) = capture(sub { $steps->perform });
+	like(flat($out), qr/You can upload stemcells .*? by running genesis test-env do upload-stemcells /,
+		'without a pin, the usage text offers the addon, as before');
 };
 
 done_testing;

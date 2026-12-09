@@ -155,7 +155,10 @@ sub _post_deploy_steps {
 		{ id     => 'stemcells',
 			label  => 'stemcell upload',
 			method => 'upload_stemcells',
-			retry  => '%s do upload-stemcells',
+			# The step names its own retries once it has read the pins; this
+			# is for a step that dies before then, when it can't tell whether
+			# a version is pinned, and the addon would offer the newest one.
+			retry  => '%s deploy',
 			blocked_retry => '%s deploy',
 			causes => 'bosh.io or the pinned stemcell URL is unreachable, bosh.io does not list the pinned version, or the director refused the upload',
 			needs  => { 'cpi-config' => 'skip' },
@@ -297,20 +300,34 @@ sub perform {
 		my $need_self = $self->env->use_create_env ? '' : ' --self';
 		my $cmd_with_env = $self->env->get_call_path_with_env();
 		# The upload-stemcells addon does not wait for the cpi config, so it
-		# is not offered when the stemcell step was blocked by it.
+		# is not offered when the stemcell step was blocked by it.  While the
+		# environment pins a version, the addon is offered only with that
+		# version, since without one it offers the newest stemcell first, and
+		# when the pins can't be read, it isn't offered at all.
 		my $stemcells_blocked = grep {$_->{id} eq 'stemcells'} @{$report->{skipped}};
+		my $pins = $stemcells_blocked ? undef : eval { ($self->_pinned_stemcells)[0] };
+		my @pin_retries = $pins ? map {$self->_pin_retry_command($_)} @$pins : ();
 		$usage .= "\n".
 			"For details about the deployment, run\n".
 			"[[  >>#G{%s info}\n\n".
 			"To run bosh command against this BOSH director, as an adminstrator, run\n".
-			"[[  >>#G{%s bosh$need_self <cmd> <options>}\n\n".
-			($stemcells_blocked ? '' :
-			"You can upload stemcells (you'll need at least one) by running\n".
-			"[[  >>#G{%s do upload-stemcells}\n\n").
+			"[[  >>#G{%s bosh$need_self <cmd> <options>}\n\n";
+		@usage_args = ($cmd_with_env) x 2;
+		if (@pin_retries) {
+			$usage .= sprintf("The deploy uploads the %s this environment pins.  To upload %s by hand, run\n",
+				@pin_retries == 1 ? 'stemcell' : 'stemcells', @pin_retries == 1 ? 'it' : 'one').
+				join('', map {"[[  >>#G{%s}\n"} @pin_retries)."\n";
+			push @usage_args, @pin_retries;
+		} elsif ($pins) {
+			$usage .= "You can upload stemcells (you'll need at least one) by running\n".
+				"[[  >>#G{%s do upload-stemcells}\n\n";
+			push @usage_args, $cmd_with_env;
+		}
+		$usage .=
 			"This BOSH director provides a Credhub secrets store.\n\n".
 			"You can run credhub commands directly through Genesis by running\n".
 			"[[  >>#G{%s credhub$need_self <cmd> <options>}\n\n";
-		@usage_args = ($cmd_with_env) x ($stemcells_blocked ? 3 : 4);
+		push @usage_args, $cmd_with_env;
 
 		if ($env->has_feature('vault-credhub-proxy')) {
 			$usage .=
@@ -739,6 +756,15 @@ sub upload_stemcells {
 	my $env = $self->env;
 
 	my ($pins, $loose) = $self->_pinned_stemcells;
+
+	# Until the step knows which pins fail, a failure retries every one, so
+	# a step that dies before it uploads, such as when the director can't be
+	# reached, never points at the addon without a version while the
+	# environment pins one.
+	$self->{step_retries} = @$pins
+		? [map {$self->_pin_retry_command($_)} @$pins]
+		: [sprintf('%s do upload-stemcells', scalar $env->get_call_path_with_env)];
+
 	my $bosh = $env->get_target_bosh({self => 1});
 	$env->notify("checking the stemcells on the BOSH director");
 
@@ -759,11 +785,12 @@ sub upload_stemcells {
 		info(
 			"[[  - >>This environment pins no stemcell version (%s), so the newest ".
 			"stemcell bosh.io lists is uploaded if the director has no usable one.",
-			@$loose ? join(', ', @$loose) : 'its manifest names no stemcell'
+			@$loose ? join(', ', map {$_->{label}} @$loose) : 'its manifest names no stemcell'
 		);
 		$result = $self->_upload_newest_stemcell($bosh, \%on_director, \@cpis, \%offered);
 	}
 	$self->_warn_partial_stemcells($bosh, \%on_director, \@cpis, \%offered);
+	delete $self->{step_retries} if !defined($result) || $result;
 	return $result;
 }
 
@@ -791,8 +818,8 @@ sub _upload_pinned_stemcells {
 
 	info(
 		"[[  - >>#Y{not uploading} %s, because it pins no exact version; upload one ".
-		"with #C{%s do upload-stemcells}",
-		$_, scalar $env->get_call_path_with_env
+		"with #C{%s do upload-stemcells %s@<version>}",
+		$_->{label}, scalar $env->get_call_path_with_env, $_->{os} // '<os>'
 	) for @$loose;
 	$self->_warn_os_mismatch($pins);
 	return 1 unless @wanted;
@@ -1077,8 +1104,9 @@ sub _shell_quote {
 #
 # Returns two array refs.  The first holds a pin per stemcell, each
 # {os, version, name, url, sha1, source}, with only the keys that are known.
-# The second holds a description of each declared stemcell that pins no
-# exact version, for the output.
+# The second holds each declared stemcell that pins no exact version, as
+# {label, os}, where label describes it for the output and os is left out
+# when it isn't known.
 #
 # The rendered manifest is the source of truth, because the kit's overlays
 # decide what it says.  A director-deployed BOSH declares its stemcell in
@@ -1105,8 +1133,8 @@ sub _pinned_stemcells {
 			push @pins, {os => $os, version => "$version", source => "set in the manifest's stemcells block"}
 				unless $seen{"$os\@$version"}++;
 		} else {
-			push @loose, sprintf("%s at %s", $os,
-				defined $version && !ref($version) && length($version) ? "'$version'" : 'no version');
+			push @loose, {os => $os, label => sprintf("%s at %s", $os,
+				defined $version && !ref($version) && length($version) ? "'$version'" : 'no version')};
 		}
 	}
 
@@ -1119,8 +1147,8 @@ sub _pinned_stemcells {
 		next unless defined $url && !ref($url) && length($url) && $url !~ /\(\(/;
 		next if $seen{$url}++;
 		if (_unversioned_bosh_io_url($url)) {
-			push @loose, sprintf("%s from bosh.io, whose URL names no version",
-				$url =~ m{/(bosh-[^/?#]+)} ? $1 : $url);
+			push @loose, {os => _os_of($url), label => sprintf("%s from bosh.io, whose URL names no version",
+				$url =~ m{/(bosh-[^/?#]+)} ? $1 : $url)};
 			next;
 		}
 		push @pins, {
