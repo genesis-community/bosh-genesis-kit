@@ -61,6 +61,9 @@
 #       prints points at the upload-stemcells addon without a version, which
 #       offers the newest stemcell first: not a step that dies before it
 #       uploads, not the usage text, and not an os that pins no version.
+#   (w) a stemcell URL whose ((variable)) the manifest's bosh-variables
+#       don't resolve is reported as such, and the newest stemcell is not
+#       uploaded in its place.
 use strict;
 use warnings;
 use FindBin;
@@ -921,6 +924,43 @@ subtest '(v) no retry points at the unversioned addon while a version is pinned'
 	($result, $out) = capture(sub { $steps->perform });
 	like(flat($out), qr/You can upload stemcells .*? by running genesis test-env do upload-stemcells /,
 		'without a pin, the usage text offers the addon, as before');
+};
+
+subtest "(w) a stemcell URL variable the manifest doesn't resolve" => sub {
+	for my $url ('((stemcell_url))', 'https://stemcells.example/((stemcell_version))/stemcell.tgz') {
+		my ($hook, $bosh) = stemcell_hook(create_env => 1,
+			manifest => {resource_pools => [{stemcell => {url => $url, sha1 => '((stemcell_sha1))'}}]},
+			bosh     => {bosh_io => ['1.715']});
+		$fell_back = 0;
+		my ($result, $out) = capture(sub { $hook->upload_stemcells });
+		my $flat = flat($out);
+		ok($result, "$url does not fail the step, since the deploy itself resolved it");
+		is_deeply([$bosh->{uploads}, $bosh->{executed}], [[], []], 'nothing is uploaded');
+		is($bosh->{listed}, 0, 'and bosh.io is not asked for the newest stemcell');
+		is($fell_back, 0, "Genesis' own upload_stemcells is not used");
+		like($flat, qr/\Q$url\E.*?bosh-variables/, 'the warning names the URL and where its variable is looked up');
+		unlike($flat, qr/pins no stemcell version|names no stemcell/, 'and does not say that nothing is pinned');
+	}
+
+	my ($hook, $bosh) = stemcell_hook(
+		manifest => {%$DIRECTOR_DEPLOYED, resource_pools => [{stemcell => {url => '((stemcell_url))'}}]},
+		bosh     => {bosh_io => ['1.715', '1.647']},
+	);
+	my ($result, $out) = capture(sub { $hook->upload_stemcells });
+	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.647'], 'a pin beside it is still uploaded');
+	like(flat($out), qr/\(\(stemcell_url\)\)/, 'and the URL is still reported');
+
+	($hook, $bosh) = stemcell_hook(create_env => 1, manifest => {resource_pools => [{stemcell => {url => '((stemcell_url))'}}]},
+		bosh => {stemcells_die => 1});
+	my ($stems) = grep {$_->{id} eq 'stemcells'} Genesis::Hook::PostDeploy::BOSH->_post_deploy_steps;
+	$stems = {%$stems, needs => {}};
+	my ($report) = capture(sub { $hook->_run_post_deploy_steps($stems) });
+	is_deeply($report->{failed}[0]{retries}, ['genesis test-env deploy'],
+		'a step that dies is retried with a deploy, not with the addon and no version');
+
+	my $steps = Test::StepsHook->new(manifest => {resource_pools => [{stemcell => {url => '((stemcell_url))'}}]});
+	(undef, $out) = capture(sub { $steps->perform });
+	unlike($out, qr/upload-stemcells/, 'and the usage text does not offer the addon without a version');
 };
 
 done_testing;

@@ -305,7 +305,7 @@ sub perform {
 		# version, since without one it offers the newest stemcell first, and
 		# when the pins can't be read, it isn't offered at all.
 		my $stemcells_blocked = grep {$_->{id} eq 'stemcells'} @{$report->{skipped}};
-		my $pins = $stemcells_blocked ? undef : eval { ($self->_pinned_stemcells)[0] };
+		my ($pins, $unresolved) = $stemcells_blocked ? () : eval { ($self->_pinned_stemcells)[0, 2] };
 		my @pin_retries = $pins ? map {$self->_pin_retry_command($_)} @$pins : ();
 		$usage .= "\n".
 			"For details about the deployment, run\n".
@@ -318,7 +318,7 @@ sub perform {
 				@pin_retries == 1 ? 'stemcell' : 'stemcells', @pin_retries == 1 ? 'it' : 'one').
 				join('', map {"[[  >>#G{%s}\n"} @pin_retries)."\n";
 			push @usage_args, @pin_retries;
-		} elsif ($pins) {
+		} elsif ($pins && !@{$unresolved // []}) {
 			$usage .= "You can upload stemcells (you'll need at least one) by running\n".
 				"[[  >>#G{%s do upload-stemcells}\n\n";
 			push @usage_args, $cmd_with_env;
@@ -755,15 +755,18 @@ sub upload_stemcells {
 	return unless $self->deploy_successful;
 	my $env = $self->env;
 
-	my ($pins, $loose) = $self->_pinned_stemcells;
+	my ($pins, $loose, $unresolved) = $self->_pinned_stemcells;
 
 	# Until the step knows which pins fail, a failure retries every one, so
 	# a step that dies before it uploads, such as when the director can't be
 	# reached, never points at the addon without a version while the
-	# environment pins one.
-	$self->{step_retries} = @$pins
-		? [map {$self->_pin_retry_command($_)} @$pins]
-		: [sprintf('%s do upload-stemcells', scalar $env->get_call_path_with_env)];
+	# environment pins one.  A stemcell URL the step can't resolve may pin a
+	# version too, so that is retried with a deploy.
+	my $cmd = scalar $env->get_call_path_with_env;
+	$self->{step_retries} =
+		@$pins       ? [map {$self->_pin_retry_command($_)} @$pins] :
+		@$unresolved ? ["$cmd deploy"] :
+		               ["$cmd do upload-stemcells"];
 
 	my $bosh = $env->get_target_bosh({self => 1});
 	$env->notify("checking the stemcells on the BOSH director");
@@ -777,10 +780,24 @@ sub upload_stemcells {
 	# partial stemcells never flags one of them: ids holds the os@version of
 	# each, unnamed counts those whose os@version the step can't read and
 	# that did not upload, and tried says whether an upload was attempted.
+	# A URL whose variable the manifest doesn't resolve names a stemcell the
+	# deploy pinned, but the step can't tell which one, so it uploads nothing
+	# in its place, and the newest stemcell least of all.
+	warning(
+		"The director's own stemcell is declared with the URL #C{%s}, which this ".
+		"manifest's bosh-variables don't resolve, so the step can't tell which ".
+		"stemcell it pins and uploads none in its place, not even the newest one ".
+		"bosh.io lists.  Set the variable in bosh-variables and run #G{%s deploy}, ".
+		"or upload the stemcell by hand with #G{%s upload-stemcell --sha1 <sha1> <url>}",
+		$_, $cmd, $self->_bosh_command
+	) for @$unresolved;
+
 	my %offered = (ids => {}, unnamed => 0, tried => 0);
 	my $result;
 	if (@$pins) {
 		$result = $self->_upload_pinned_stemcells($bosh, $pins, $loose, \%on_director, \@cpis, \%offered);
+	} elsif (@$unresolved) {
+		$result = 1;
 	} else {
 		info(
 			"[[  - >>This environment pins no stemcell version (%s), so the newest ".
@@ -1106,7 +1123,8 @@ sub _shell_quote {
 # {os, version, name, url, sha1, source}, with only the keys that are known.
 # The second holds each declared stemcell that pins no exact version, as
 # {label, os}, where label describes it for the output and os is left out
-# when it isn't known.
+# when it isn't known.  The third holds each stemcell URL that refers to a
+# ((variable)) the manifest's bosh-variables don't resolve, as written.
 #
 # The rendered manifest is the source of truth, because the kit's overlays
 # decide what it says.  A director-deployed BOSH declares its stemcell in
@@ -1122,7 +1140,7 @@ sub _shell_quote {
 sub _pinned_stemcells {
 	my ($self) = @_;
 	my $env = $self->env;
-	my (@pins, @loose, %seen);
+	my (@pins, @loose, @unresolved, %seen);
 
 	my $declared = $env->manifest_lookup('stemcells', []);
 	for my $stemcell (ref($declared) eq 'ARRAY' ? @$declared : ()) {
@@ -1142,9 +1160,14 @@ sub _pinned_stemcells {
 	for my $pool (ref($pools) eq 'ARRAY' ? @$pools : ()) {
 		my $stemcell = ref($pool) eq 'HASH' ? $pool->{stemcell} : undef;
 		next unless ref($stemcell) eq 'HASH';
-		my $url  = $self->_bosh_variable($stemcell->{url});
+		my $raw = $stemcell->{url};
+		next unless defined $raw && !ref($raw) && length($raw);
+		my $url  = $self->_bosh_variable($raw);
 		my $sha1 = $self->_bosh_variable($stemcell->{sha1});
-		next unless defined $url && !ref($url) && length($url) && $url !~ /\(\(/;
+		unless (defined $url && !ref($url) && length($url) && $url !~ /\(\(/) {
+			push @unresolved, $raw unless $seen{"\0$raw"}++;
+			next;
+		}
 		next if $seen{$url}++;
 		if (_unversioned_bosh_io_url($url)) {
 			push @loose, {os => _os_of($url), label => sprintf("%s from bosh.io, whose URL names no version",
@@ -1158,7 +1181,7 @@ sub _pinned_stemcells {
 			source => 'the stemcell the director itself runs',
 		};
 	}
-	return (\@pins, \@loose);
+	return (\@pins, \@loose, \@unresolved);
 }
 
 # }}}
