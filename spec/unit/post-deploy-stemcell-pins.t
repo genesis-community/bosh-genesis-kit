@@ -465,6 +465,24 @@ subtest '(j) a failed pinned upload names the exact retry command' => sub {
 	like($hook->{step_retries}[0], qr/^genesis test-env bosh --self upload-stemcell /,
 		'a director deployed by another director is targeted with --self');
 
+	# A URL with ? or & would glob in zsh or background the command, and a
+	# path with a space would split, so the retry command quotes them.
+	my %quoted = (
+		'https://bosh.io/d/stemcells/bosh-openstack-kvm-ubuntu-noble?v=1.647&foo=1'
+			=> q{'https://bosh.io/d/stemcells/bosh-openstack-kvm-ubuntu-noble?v=1.647&foo=1'},
+		'/home/ubuntu/my stemcells/bosh-stemcell-1.383-openstack-kvm-ubuntu-noble.tgz'
+			=> q{'/home/ubuntu/my stemcells/bosh-stemcell-1.383-openstack-kvm-ubuntu-noble.tgz'},
+		"https://x.example/it's/bosh-stemcell-1.383-openstack-kvm-ubuntu-noble.tgz"
+			=> q{'https://x.example/it'\''s/bosh-stemcell-1.383-openstack-kvm-ubuntu-noble.tgz'},
+	);
+	for my $url (sort keys %quoted) {
+		($hook, $bosh) = stemcell_hook(manifest => {resource_pools => [{stemcell => {url => $url}}]},
+			create_env => 1, bosh => {rc => 1});
+		capture(sub { $hook->upload_stemcells });
+		is($hook->{step_retries}[0], "genesis test-env bosh upload-stemcell $quoted{$url}",
+			"the retry command quotes $url for the shell");
+	}
+
 	my $steps = Test::RetryHook->new(retries => [$cmd]);
 	($result, $out) = capture(sub { $steps->perform });
 	like(flat($out), qr/stemcell upload - retry with \Q$cmd\E/,

@@ -975,7 +975,8 @@ sub _bosh_command {
 # version pin goes through the upload-stemcells addon with that exact
 # version, which looks it up on bosh.io the way this step does.  Neither is
 # offered while the director lacks its cpi config, because the step does
-# not run then.
+# not run then.  The URL is quoted for the shell, so the command can be
+# pasted as it is.
 sub _pin_retry_command {
 	my ($self, $pin) = @_;
 	my $env = $self->env;
@@ -988,9 +989,22 @@ sub _pin_retry_command {
 	$url =~ s{^file://}{} unless $remote;
 	return join(' ',
 		$self->_bosh_command, 'upload-stemcell',
-		(($remote && defined $pin->{sha1}) ? ('--sha1', $pin->{sha1}) : ()),
-		$url
+		(($remote && defined $pin->{sha1}) ? ('--sha1', _shell_quote($pin->{sha1})) : ()),
+		_shell_quote($url)
 	);
+}
+
+# }}}
+# _shell_quote - A word quoted so any POSIX shell or zsh reads it as one word {{{
+#
+# A URL can hold ? or *, which zsh rejects as a glob with no match, and &,
+# which backgrounds the command in any shell, and a path can hold a space.
+# A word made only of characters no shell treats specially is left as it
+# is, and anything else is single-quoted.
+sub _shell_quote {
+	my ($word) = @_;
+	return $word if $word =~ m{^[A-Za-z0-9_\-./:=@%+,]+$};
+	return "'".($word =~ s/'/'\\''/gr)."'";
 }
 
 # }}}
