@@ -32,10 +32,13 @@
 #       and the summary carries that command.
 #   (k) on a director with named CPIs, a stemcell registered for the
 #       default CPI only, or for some of the CPIs, is flagged with the
-#       command that deletes it, and nothing is deleted.
+#       command that re-uploads it, which registers it for every CPI.
+#       Deleting it is offered only for one registered for the default CPI
+#       alone, when another stemcell of its os is on every CPI, and nothing
+#       is deleted.
 #   (l) without a pin, only a stemcell registered for every CPI counts as
 #       present, so a director that holds only stranded stemcells gets the
-#       newest one bosh.io lists.
+#       newest one bosh.io lists, and that one is not flagged.
 #   (m) the os and version are read from every stemcell URL and file name
 #       shape, including suffixes after the os such as -raw.
 #   (n) a URL the step cannot read, a file:// URL, and a local path are
@@ -51,6 +54,9 @@
 #       get past it, and an empty bosh.io list is reported as a likely
 #       outage rather than a wrong pin.
 #   (t) a pin whose os differs from bosh-configs.stemcells.os is flagged.
+#   (u) the stemcells some CPIs lack are checked after the uploads, and no
+#       stemcell the step uploads, or tries to upload, is flagged for
+#       deletion, even when the step cannot read its name.
 use strict;
 use warnings;
 use FindBin;
@@ -69,16 +75,22 @@ sub upload {
 	my ($self, $bosh, %opts) = @_;
 	my $id = "$self->{os}\@$self->{version}";
 	push @{$bosh->{uploads}}, $id;
-	return ($bosh->{rc} || $bosh->{fail_uploads}{$id}) ? 0 : 1;
+	return 0 if $bosh->{rc} || $bosh->{fail_uploads}{$id};
+	$bosh->register($id);
+	return 1;
 }
 
 package Test::FakeBosh;
 
 # stemcells mirrors Service::BOSH::Director::stemcells: a hash keyed by
 # os@version whose entries list the CPIs each stemcell is registered for.
+# A successful upload registers the stemcell for every CPI, as a director
+# does, so a read after the upload sees it.  url_ids names the os@version
+# of a URL whose name the step cannot read.
 sub new {
 	my ($class, %o) = @_;
 	return bless {
+		url_ids     => $o{url_ids} // {},
 		on_director => $o{on_director} // {},
 		cpis        => $o{cpis} // [],
 		bosh_io     => $o{bosh_io} // [],
@@ -102,6 +114,14 @@ sub stemcells {
 
 sub cpis { return @{$_[0]{cpis}} }
 
+sub register {
+	my ($self, $id) = @_;
+	my $has = $self->{on_director}{$id} //= [];
+	my %has = map {($_ => 1)} @$has;
+	push @$has, grep {!$has{$_}} (@{$self->{cpis}} ? @{$self->{cpis}} : ('<default>'));
+	return;
+}
+
 # bosh_io is the list of noble versions bosh.io serves, or a hash of such
 # lists by os, where 'unreachable' stands for bosh.io not answering, which
 # Genesis reports by bailing.
@@ -124,6 +144,13 @@ sub execute {
 	my ($self, @cmd) = @_;
 	shift @cmd if ref($cmd[0]) eq 'HASH';
 	push @{$self->{executed}}, [@cmd];
+	if (!$self->{rc} && ($cmd[0] // '') eq 'upload-stemcell') {
+		my %opt = map {($cmd[$_] => $cmd[$_ + 1])} grep {$cmd[$_] =~ /^--(?:name|version)$/} 0..$#cmd - 1;
+		my $id = $self->{url_ids}{$cmd[-1]}
+			// ((defined $opt{'--name'} && $opt{'--name'} =~ /(ubuntu-[a-z]+)/ && defined $opt{'--version'})
+				? "$1\@$opt{'--version'}" : undef);
+		$self->register($id) if defined $id;
+	}
 	return (undef, $self->{rc});
 }
 
@@ -505,14 +532,31 @@ subtest '(k) stemcells some CPIs cannot use are flagged' => sub {
 	my $flat = flat($out);
 
 	ok($result, 'the step still succeeds');
+	like($flat, qr{holds stemcell bosh-openstack-kvm-ubuntu-noble/1\.715 for the default CPI only.*?re-upload it.*?genesis test-env do upload-stemcells ubuntu-noble\@1\.715}i,
+		'a stemcell registered for the default CPI only is flagged with the command that re-uploads it');
 	like($flat, qr{genesis test-env bosh --self delete-stemcell bosh-openstack-kvm-ubuntu-noble/1\.715},
-		'a stemcell registered for the default CPI only is flagged with the command that deletes it');
-	like($flat, qr{genesis test-env bosh --self delete-stemcell bosh-openstack-kvm-ubuntu-noble/1\.700},
-		'a stemcell registered for some of the CPIs is flagged');
+		'and, since other noble stemcells are on every CPI, with the command that deletes it');
+	like($flat, qr{holds stemcell bosh-openstack-kvm-ubuntu-noble/1\.700 for CPI z1 only.*?genesis test-env do upload-stemcells ubuntu-noble\@1\.700},
+		'a stemcell registered for some of the CPIs is flagged with the command that re-uploads it');
+	unlike($flat, qr{delete-stemcell \S+/1\.700\b},
+		'but not with the command that deletes it, since a deployment on its CPI can use it');
 	like($flat, qr{1\.700\b.*?\bz2\b}, 'the CPI it is missing from is named');
-	unlike($flat, qr{delete-stemcell \S+/1\.(?:647|690)\b},
+	unlike($flat, qr{(?:delete-stemcell \S+|holds stemcell \S+)/1\.(?:647|690)\b},
 		'a stemcell registered for every CPI is not flagged');
 	is_deeply([grep {$_->[0] eq 'delete-stemcell'} @{$bosh->{executed}}], [], 'nothing is deleted');
+
+	($hook, $bosh) = stemcell_hook(
+		manifest => $DIRECTOR_DEPLOYED,
+		bosh     => {bosh_io => ['1.647'], cpis => ['z1', 'z2'], on_director => {
+			'ubuntu-noble@1.647' => ['z1', 'z2'],
+			'ubuntu-jammy@1.400' => ['<default>'],
+		}},
+	);
+	($result, $out) = capture(sub { $hook->upload_stemcells });
+	$flat = flat($out);
+	like($flat, qr{do upload-stemcells ubuntu-jammy\@1\.400}, 'a default-only stemcell of another os is flagged');
+	unlike($flat, qr/delete-stemcell/,
+		'but deleting it is not offered, since no other stemcell of its os is on every CPI');
 
 	($hook, $bosh) = stemcell_hook(
 		manifest => $DIRECTOR_DEPLOYED,
@@ -548,11 +592,15 @@ subtest '(l) without a pin, only a stemcell on every CPI counts as present' => s
 	);
 	$fell_back = 0;
 	my ($result, $out) = capture(sub { $hook->upload_stemcells });
+	my $flat = flat($out);
 	ok($result, 'the step succeeds');
 	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.715'],
 		'a director holding only stranded stemcells gets the newest one');
 	is($fell_back, 0, "Genesis' own upload_stemcells is not used");
-	like($out, qr/delete-stemcell/, 'the stranded stemcells are flagged');
+	unlike($flat, qr{holds stemcell \S+/1\.715\b}, 'the stemcell the step just re-uploaded to every CPI is not flagged');
+	unlike($flat, qr{delete-stemcell}, 'and nothing is offered for deletion');
+	like($flat, qr{uploading stemcell ubuntu-noble\@1\.715.*holds stemcell \S+/1\.700 for CPI z1 only},
+		'a stemcell the step did not upload is still flagged, after the upload');
 
 	($hook, $bosh) = stemcell_hook(
 		manifest => {},
@@ -773,6 +821,60 @@ subtest '(t) a pin whose os differs from bosh-configs.stemcells.os' => sub {
 	);
 	($result, $out) = capture(sub { $hook->upload_stemcells });
 	unlike($out, qr/bosh-configs\.stemcells\.os/, 'a matching os is not flagged');
+};
+
+subtest '(u) nothing the step uploads is flagged for deletion' => sub {
+	my $custom = 'https://example.test/stemcells/bosh-stemcell-test-openstack-kvm-ubuntu-noble.tgz';
+	my %unnamed = (
+		create_env => 1,
+		manifest   => {resource_pools => [{stemcell => {url => $custom, sha1 => $PVE_SHA1}}]},
+	);
+	my ($hook, $bosh) = stemcell_hook(%unnamed, bosh => {cpis => ['z1'], url_ids => {$custom => 'ubuntu-noble@1.647'},
+		on_director => {'ubuntu-noble@1.647' => ['<default>'], 'ubuntu-noble@1.700' => ['z1']}});
+	my ($result, $out) = capture(sub { $hook->upload_stemcells });
+	ok($result, 'a pin whose name the step cannot read uploads');
+	unlike(flat($out), qr{holds stemcell \S+/1\.647\b},
+		'and once it is on every CPI, the director stemcell it turned out to be is not flagged');
+
+	($hook, $bosh) = stemcell_hook(%unnamed, bosh => {cpis => ['z1'], rc => 1,
+		on_director => {'ubuntu-noble@1.647' => ['<default>'], 'ubuntu-noble@1.700' => ['z1']}});
+	($result, $out) = capture(sub { $hook->upload_stemcells });
+	ok(defined($result) && !$result, 'when that upload fails, the step fails');
+	unlike(flat($out), qr/delete-stemcell/,
+		'and no stemcell is offered for deletion, since any of them could be the pin it failed to upload');
+	like(flat($out), qr{do upload-stemcells ubuntu-noble\@1\.647}, 'but re-uploading is still offered');
+
+	($hook, $bosh) = stemcell_hook(
+		manifest => $DIRECTOR_DEPLOYED,
+		bosh     => {bosh_io => ['1.647'], cpis => ['z1', 'z2'], fail_uploads => ['ubuntu-noble@1.647'],
+		             on_director => {'ubuntu-noble@1.647' => ['<default>'], 'ubuntu-noble@1.690' => ['z1', 'z2']}},
+	);
+	($result, $out) = capture(sub { $hook->upload_stemcells });
+	ok(defined($result) && !$result, 'a pinned upload that fails fails the step');
+	unlike(flat($out), qr{(?:delete-stemcell \S+|holds stemcell \S+)/1\.647\b},
+		'the pin it failed to upload is not flagged, and its retry command covers it');
+
+	($hook, $bosh) = stemcell_hook(
+		manifest => {},
+		bosh     => {bosh_io => ['1.715'], cpis => ['z1', 'z2'], fail_uploads => ['ubuntu-noble@1.715'],
+		             on_director => {'ubuntu-noble@1.715' => ['<default>']}},
+	);
+	($result, $out) = capture(sub { $hook->upload_stemcells });
+	ok(defined($result) && !$result, 'without a pin, a failed upload of the newest stemcell fails the step');
+	unlike(flat($out), qr{delete-stemcell}, 'and the stemcell it failed to upload is not offered for deletion');
+
+	no warnings qw(redefine once);
+	local *Genesis::Hook::PostDeploy::BOSH::in_controlling_terminal = sub { 1 };
+	local *Genesis::Hook::PostDeploy::BOSH::prompt_for_boolean = sub { 0 };
+	($hook, $bosh) = stemcell_hook(
+		manifest => $DIRECTOR_DEPLOYED,
+		bosh     => {bosh_io => ['1.647'], cpis => ['z1', 'z2'],
+		             on_director => {'ubuntu-noble@1.647' => ['<default>'], 'ubuntu-noble@1.690' => ['z1', 'z2']}},
+	);
+	$hook->{interactive} = 1;
+	($result, $out) = capture(sub { $hook->upload_stemcells });
+	ok(!defined($result), 'declining the upload is not a failure');
+	unlike(flat($out), qr{delete-stemcell \S+/1\.647\b}, 'and the pin the operator declined is not offered for deletion');
 };
 
 done_testing;

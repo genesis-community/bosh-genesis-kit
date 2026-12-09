@@ -719,7 +719,9 @@ sub upload_runtime_config_releases {
 # On a director with named CPIs, a stemcell counts as present only when it
 # is registered for every one of them.  One registered for the default CPI
 # only, which is what an upload made before the cpi config leaves behind,
-# or for some of the CPIs, is flagged by _warn_partial_stemcells.
+# or for some of the CPIs, is flagged by _warn_partial_stemcells once the
+# uploads are done, so the warning describes the director as the step
+# leaves it.
 #
 # The pins come from _pinned_stemcells.  A pin that carries a URL, which is
 # the director's own stemcell on a create-env manifest, is uploaded from
@@ -745,26 +747,47 @@ sub upload_stemcells {
 	my %on_director = $bosh->stemcells;
 	my @cpis = $bosh->can('cpis') ? $bosh->cpis(refresh => 1) : ();
 
-	my (@wanted, %wanted);
-	for my $pin (@$pins) {
-		my $id = _pin_id($pin);
-		if (defined $id && _on_every_cpi($on_director{$id}, \@cpis)) {
-			info("[[  - >>pinned stemcell #C{%s} is already on the director", _pin_label($pin));
-			next;
-		}
-		push @wanted, $pin;
-		$wanted{$id} = 1 if defined $id;
-	}
-	$self->_warn_partial_stemcells(\%on_director, \@cpis, \%wanted);
-
-	unless (@$pins) {
+	# What the step offers to upload is recorded here, so the warning about
+	# partial stemcells never flags one of them: ids holds the os@version of
+	# each, unnamed counts those whose os@version the step can't read and
+	# that did not upload, and tried says whether an upload was attempted.
+	my %offered = (ids => {}, unnamed => 0, tried => 0);
+	my $result;
+	if (@$pins) {
+		$result = $self->_upload_pinned_stemcells($bosh, $pins, $loose, \%on_director, \@cpis, \%offered);
+	} else {
 		info(
 			"[[  - >>This environment pins no stemcell version (%s), so the newest ".
 			"stemcell bosh.io lists is uploaded if the director has no usable one.",
 			@$loose ? join(', ', @$loose) : 'its manifest names no stemcell'
 		);
-		return $self->_upload_newest_stemcell($bosh, \%on_director, \@cpis);
+		$result = $self->_upload_newest_stemcell($bosh, \%on_director, \@cpis, \%offered);
 	}
+	$self->_warn_partial_stemcells($bosh, \%on_director, \@cpis, \%offered);
+	return $result;
+}
+
+# }}}
+# _upload_pinned_stemcells - Upload each pin the director lacks for some CPI {{{
+#
+# Records what it offers to upload in $offered, as upload_stemcells
+# describes.  Returns 1 on success, 0 when a pin fails to upload, and undef
+# when the operator declines.
+sub _upload_pinned_stemcells {
+	my ($self, $bosh, $pins, $loose, $on_director, $cpis, $offered) = @_;
+	my $env = $self->env;
+
+	my @wanted;
+	for my $pin (@$pins) {
+		my $id = _pin_id($pin);
+		if (defined $id && _on_every_cpi($on_director->{$id}, $cpis)) {
+			info("[[  - >>pinned stemcell #C{%s} is already on the director", _pin_label($pin));
+			next;
+		}
+		push @wanted, $pin;
+		$offered->{ids}{$id} = 1 if defined $id;
+	}
+	my @unnamed = grep {!defined _pin_id($_)} @wanted;
 
 	info(
 		"[[  - >>#Y{not uploading} %s, because it pins no exact version; upload one ".
@@ -775,11 +798,14 @@ sub upload_stemcells {
 	return 1 unless @wanted;
 
 	if (in_controlling_terminal && $self->{interactive}) {
-		return unless prompt_for_boolean(sprintf(
+		unless (prompt_for_boolean(sprintf(
 			"[[  - >>Upload the pinned %s %s to the director? [y|n] ",
 			@wanted == 1 ? 'stemcell' : 'stemcells',
 			join(', ', map {_pin_label($_)} @wanted)
-		), 1);
+		), 1)) {
+			$offered->{unnamed} += @unnamed;
+			return;
+		}
 	}
 
 	# Each pin is uploaded inside its own eval, because Genesis bails when
@@ -787,6 +813,7 @@ sub upload_stemcells {
 	# from uploading.  Every failure is reported together at the end.
 	my $type = scalar $env->lookup('bosh-configs.stemcells.type', undef);
 	my @failed;
+	$offered->{tried} = 1;
 	for my $pin (@wanted) {
 		info("[[  - >>uploading pinned stemcell #C{%s} (%s)...", _pin_label($pin), $pin->{source});
 		next if eval {
@@ -799,6 +826,7 @@ sub upload_stemcells {
 		die $error if $error =~ /^(?:Interrupted by user|Terminated|Hung up|Quit)\s*$/;
 		$error = "$error" =~ s/\e\[[0-9;]*m//gr =~ s/\[FATAL\]\s*//gr =~ s/\s+/ /gr =~ s/^ | $//gr;
 		push @failed, {pin => $pin, error => $error, retry => $self->_pin_retry_command($pin)};
+		$offered->{unnamed}++ unless defined _pin_id($pin);
 	}
 	return 1 unless @failed;
 
@@ -846,9 +874,11 @@ sub _warn_os_mismatch {
 # would get none it can use.  Interactively, the operator is asked first and
 # picks the version; otherwise the newest stemcell bosh.io lists is used.
 #
-# Returns 1 on success, 0 on failure, and undef when the operator declines.
+# Records the stemcell it uploads in $offered, as upload_stemcells
+# describes.  Returns 1 on success, 0 on failure, and undef when the
+# operator declines.
 sub _upload_newest_stemcell {
-	my ($self, $bosh, $on_director, $cpis) = @_;
+	my ($self, $bosh, $on_director, $cpis, $offered) = @_;
 	my $env = $self->env;
 
 	my @usable = grep {_on_every_cpi($_, $cpis)} values %$on_director;
@@ -879,6 +909,8 @@ sub _upload_newest_stemcell {
 		return unless $selected;
 	}
 
+	$offered->{ids}{"$selected->{os}\@$selected->{version}"} = 1;
+	$offered->{tried} = 1;
 	info("[[  - >>uploading stemcell #C{%s@%s}...", $selected->{os}, $selected->{version});
 	unless ($selected->upload($bosh, dryrun => 0)) {
 		error("Failed to upload stemcell #C{%s@%s}.", $selected->{os}, $selected->{version});
@@ -893,33 +925,66 @@ sub _upload_newest_stemcell {
 # On a director with named CPIs, a stemcell registered for the default CPI
 # only, or for only some of the CPIs, cannot be used by a deployment that
 # names a CPI it lacks, and a deployment that asks for 'latest' can resolve
-# to it and fail its stemcell check.  An upload made before the director had
-# its cpi config leaves such a stemcell behind.  Each one is named with the
-# command that deletes it, and nothing is deleted here.  A stemcell that
-# this step is about to upload again is skipped, since the upload registers
-# it for every CPI.
+# to it and fail.  An upload made before the director had its cpi config,
+# or a CPI added to the cpi config later, leaves such a stemcell behind.
+#
+# This runs after the uploads, reading the director's stemcells again when
+# the step uploaded anything, so a stemcell the step has just registered
+# for every CPI is not flagged.  A stemcell the step offered to upload is
+# skipped even when its upload failed or was declined, since the step's
+# own retry covers it.
+#
+# Each flagged stemcell is named with the command that re-uploads it, which
+# registers it for every CPI without touching a deployment that uses it.
+# Deleting it is offered as well only when it is registered for the default
+# CPI alone, so no deployment on a named CPI can be using it, and another
+# stemcell of its os is registered for every CPI, so deleting it leaves the
+# director one it can use.  It is never offered when the step failed to
+# upload a pin whose os@version it can't read, since any flagged stemcell
+# could be that pin.  Nothing is deleted here.
 sub _warn_partial_stemcells {
-	my ($self, $on_director, $cpis, $uploading) = @_;
+	my ($self, $bosh, $on_director, $cpis, $offered) = @_;
 	return unless @$cpis;
+	my $stemcells = $on_director;
+	if ($offered->{tried}) {
+		my %now;
+		unless (eval { %now = $bosh->stemcells; 1 }) {
+			my $error = ($@ || 'unknown error') =~ s/\e\[[0-9;]*m//gr =~ s/\s+/ /gr =~ s/^ | $//gr;
+			warning(
+				"Could not read the director's stemcells again after the upload, so the ".
+				"stemcells that some of its CPIs lack were not checked: %s", $error
+			);
+			return;
+		}
+		$stemcells = \%now;
+	}
+	my %usable_os = map {($_->{os} // '' => 1)} grep {_on_every_cpi($_, $cpis)} values %$stemcells;
 	my $bosh_cmd = $self->_bosh_command;
-	for my $id (sort keys %$on_director) {
-		my $stemcell = $on_director->{$id};
-		next if $uploading->{$id} || _on_every_cpi($stemcell, $cpis);
+	for my $id (sort keys %$stemcells) {
+		my $stemcell = $stemcells->{$id};
+		next if $offered->{ids}{$id} || _on_every_cpi($stemcell, $cpis);
 		my %has = map {($_ => 1)} @{$stemcell->{cpis} // []};
 		my @missing = grep {!$has{$_}} @$cpis;
 		my @has = grep {$_ ne '<default>'} sort keys %has;
+		my $deletable = !@has && !$offered->{unnamed} && $usable_os{$stemcell->{os} // ''};
+		my $reupload = $self->_pin_retry_command({os => $stemcell->{os}, version => $stemcell->{version}});
 		my @names = sort keys %{$stemcell->{names} // {}};
 		@names = ($stemcell->{name}) unless @names;
 		for my $name (grep {defined} @names) {
 			warning(
 				"The director holds stemcell #C{%s/%s} for %s only, so a deployment ".
 				"on CPI %s cannot use it, and one that asks for 'latest' can ".
-				"resolve to it and fail.  Nothing was deleted.  Once no deployment ".
-				"uses it, delete it with #G{%s delete-stemcell %s/%s}",
+				"resolve to it and fail.  Re-upload it, which registers it for every ".
+				"CPI, with #G{%s}%s",
 				$name, $stemcell->{version},
 				@has ? 'CPI '._join_names('and', @has) : 'the default CPI',
 				_join_names('or', @missing),
-				$bosh_cmd, $name, $stemcell->{version}
+				$reupload,
+				$deletable ? sprintf(
+					"\nOr, since the director has another %s stemcell that every CPI can ".
+					"use, delete it once no deployment uses it with #G{%s delete-stemcell %s/%s}",
+					$stemcell->{os}, $bosh_cmd, $name, $stemcell->{version}
+				) : ''
 			);
 		}
 	}
