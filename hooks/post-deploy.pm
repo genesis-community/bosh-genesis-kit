@@ -776,10 +776,6 @@ sub upload_stemcells {
 	my %on_director = $bosh->stemcells;
 	my @cpis = $bosh->can('cpis') ? $bosh->cpis(refresh => 1) : ();
 
-	# What the step offers to upload is recorded here, so the warning about
-	# partial stemcells never flags one of them: ids holds the os@version of
-	# each, unnamed counts those whose os@version the step can't read and
-	# that did not upload, and tried says whether an upload was attempted.
 	# A URL whose variable the manifest doesn't resolve names a stemcell the
 	# deploy pinned, but the step can't tell which one, so it uploads nothing
 	# in its place, and the newest stemcell least of all.
@@ -792,6 +788,10 @@ sub upload_stemcells {
 		$_, $cmd, $self->_bosh_command
 	) for @$unresolved;
 
+	# What the step offers to upload is recorded here, so the warning about
+	# partial stemcells never flags one of them.  ids holds the os@version of
+	# each, unnamed counts those whose os@version the step can't read and
+	# that did not upload, and tried says whether an upload was attempted.
 	my %offered = (ids => {}, unnamed => 0, tried => 0);
 	my $result;
 	if (@$pins) {
