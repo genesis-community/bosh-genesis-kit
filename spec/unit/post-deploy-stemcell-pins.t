@@ -64,6 +64,9 @@
 #   (w) a stemcell URL whose ((variable)) the manifest's bosh-variables
 #       don't resolve is reported as such, and the newest stemcell is not
 #       uploaded in its place.
+#   (x) bosh-configs.stemcells.type is passed to bosh.io, the director's
+#       CPIs are read afresh rather than from a cache made before the cpi
+#       config, and a ((variable)) lookup yields one value in list context.
 use strict;
 use warnings;
 use FindBin;
@@ -98,6 +101,8 @@ sub new {
 	my ($class, %o) = @_;
 	return bless {
 		url_ids     => $o{url_ids} // {},
+		stale_cpis  => $o{stale_cpis},
+		types       => [],
 		stemcells_die => $o{stemcells_die},
 		on_director => $o{on_director} // {},
 		cpis        => $o{cpis} // [],
@@ -121,7 +126,12 @@ sub stemcells {
 	return wantarray ? %h : \%h;
 }
 
-sub cpis { return @{$_[0]{cpis}} }
+# stale_cpis stands for the CPI list a director cached before the cpi
+# config was uploaded, which only a refresh replaces.
+sub cpis {
+	my ($self, %opts) = @_;
+	return @{(!$opts{refresh} && $self->{stale_cpis}) || $self->{cpis}};
+}
 
 sub register {
 	my ($self, $id) = @_;
@@ -137,6 +147,7 @@ sub register {
 sub available_stemcells {
 	my ($self, %opts) = @_;
 	$self->{listed}++;
+	push @{$self->{types}}, $opts{type};
 	my $os = $opts{os} // 'ubuntu-noble';
 	my $versions = ref($self->{bosh_io}) eq 'HASH'
 		? $self->{bosh_io}{$os} // []
@@ -961,6 +972,32 @@ subtest "(w) a stemcell URL variable the manifest doesn't resolve" => sub {
 	my $steps = Test::StepsHook->new(manifest => {resource_pools => [{stemcell => {url => '((stemcell_url))'}}]});
 	(undef, $out) = capture(sub { $steps->perform });
 	unlike($out, qr/upload-stemcells/, 'and the usage text does not offer the addon without a version');
+};
+
+subtest '(x) the stemcell type, the CPI refresh, and variable lookups' => sub {
+	my %light = (params => {'bosh-configs' => {stemcells => {type => 'light'}}});
+	my ($hook, $bosh) = stemcell_hook(%light, manifest => $DIRECTOR_DEPLOYED, bosh => {bosh_io => ['1.647']});
+	capture(sub { $hook->upload_stemcells });
+	is_deeply($bosh->{types}, ['light'], 'a version pin is looked up on bosh.io with bosh-configs.stemcells.type');
+
+	($hook, $bosh) = stemcell_hook(%light, manifest => {}, bosh => {bosh_io => ['1.715']});
+	capture(sub { $hook->upload_stemcells });
+	is_deeply($bosh->{types}, ['light'], 'so is the newest stemcell, without a pin');
+
+	($hook, $bosh) = stemcell_hook(manifest => $DIRECTOR_DEPLOYED, bosh => {bosh_io => ['1.647']});
+	capture(sub { $hook->upload_stemcells });
+	is_deeply($bosh->{types}, [undef], 'without a type, none is asked for');
+
+	($hook, $bosh) = stemcell_hook(manifest => $DIRECTOR_DEPLOYED,
+		bosh => {bosh_io => ['1.647'], stale_cpis => [], cpis => ['z1', 'z2'],
+		         on_director => {'ubuntu-noble@1.647' => ['<default>']}});
+	capture(sub { $hook->upload_stemcells });
+	is_deeply($bosh->{uploads}, ['ubuntu-noble@1.647'],
+		'the CPIs are read afresh, so a pin the cached list would count as present is uploaded');
+
+	($hook) = stemcell_hook(manifest => $CREATE_ENV);
+	my @values = $hook->_bosh_variable('((stemcell_sha1))');
+	is_deeply(\@values, [$PVE_SHA1], 'a ((variable)) lookup yields its value alone in list context');
 };
 
 done_testing;
