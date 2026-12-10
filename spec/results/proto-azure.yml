@@ -34,9 +34,9 @@ exodus:
   admin_password: <!{meta.vault}/users/admin:password!>
   admin_username: admin
   bosh: null
-  bosh-deployment-date: 2026-Oct-07 14:33:58 UTC
-  bosh-deployment-url: https://github.com/cloudfoundry/bosh-deployment/tree/d7698e30c5e85413475764ad67d0cf56e73905c2
-  bosh-deployment-version: d7698e30c5e85413475764ad67d0cf56e73905c2
+  bosh-deployment-date: 2026-Dec-10 21:38:26 UTC
+  bosh-deployment-url: https://github.com/cloudfoundry/bosh-deployment/tree/20c5ae5a91e87f4cb459e95bf6e22ad38cd2515d
+  bosh-deployment-version: 20c5ae5a91e87f4cb459e95bf6e22ad38cd2515d
   ca_cert: <!{meta.vault}/ssl/ca:certificate!>
   credhub_ca_cert: <!{meta.vault}/credhub/server:certificate!>
   credhub_password: <!{meta.vault}/uaa/users/credhub-cli:password!>
@@ -441,29 +441,29 @@ networks:
   type: manual
 releases:
 - name: bosh
-  sha1: 152c4281b8a749c1d89b27226cad1f1165565521
-  url: https://bosh-compiled-release-tarballs.s3.amazonaws.com/bosh-283.1.11-ubuntu-noble-1.611.tgz
-  version: 283.1.11
+  sha1: 12e6f6cf6ce04d21527d435ae7e5ae20fef8e06f
+  url: https://bosh-compiled-release-tarballs.s3.amazonaws.com/bosh-284.0.0-ubuntu-noble-1.715.tgz
+  version: 284.0.0
 - name: bpm
-  sha1: 3a07ffcc999c599a30d6c153f77f7eedc68bb3ff
-  url: https://bosh-compiled-release-tarballs.s3.amazonaws.com/bpm-1.4.41-ubuntu-noble-1.611.tgz
-  version: 1.4.41
+  sha1: 65eb0a864ed5ddbb27f1ecbab31fb81a71bc2798
+  url: https://bosh-compiled-release-tarballs.s3.amazonaws.com/bpm-1.4.46-ubuntu-noble-1.715.tgz
+  version: 1.4.46
 - name: uaa
-  sha1: 78f2b07737e4b3ecf52e884ec3405d0f48eb9bd2
-  url: https://bosh-compiled-release-tarballs.s3.amazonaws.com/uaa-79.8.0-ubuntu-noble-1.611.tgz
-  version: 79.8.0
+  sha1: 6be5ea4ecf26d9b62daf5f7afb8be62dbc9c6e3f
+  url: https://bosh-compiled-release-tarballs.s3.amazonaws.com/uaa-79.13.0-ubuntu-noble-1.715.tgz
+  version: 79.13.0
 - name: credhub
-  sha1: 3940ae5c09993f944e06fa8d4efe130667ac2502
-  url: https://bosh-compiled-release-tarballs.s3.amazonaws.com/credhub-2.15.25-ubuntu-noble-1.611.tgz
-  version: 2.15.25
+  sha1: 06920683413cc7d7569524376f8f236a4a48ea53
+  url: https://bosh-compiled-release-tarballs.s3.amazonaws.com/credhub-2.17.0-ubuntu-noble-1.715.tgz
+  version: 2.17.0
 - name: os-conf
-  sha1: 5f89841524d69e8847b83e0d0df29a0e2b8c185b
-  url: https://bosh.io/d/github.com/cloudfoundry/os-conf-release?v=23.0.3
-  version: 23.0.3
+  sha1: a8129bb314f2cfd3292cd127cb108b09b4fcb0be
+  url: https://bosh.io/d/github.com/cloudfoundry/os-conf-release?v=23.0.5
+  version: 23.0.5
 - name: bosh-azure-cpi
-  sha1: 6c9868c090c1e235fe55c3956f95271ed32d22cb
-  url: https://bosh.io/d/github.com/cloudfoundry/bosh-azure-cpi-release?v=53.1.9
-  version: 53.1.9
+  sha1: 6b7194c8943d2733ac6101da6eb806dc043ee69a
+  url: https://bosh.io/d/github.com/cloudfoundry/bosh-azure-cpi-release?v=53.1.12
+  version: 53.1.12
 resource_pools:
 - cloud_properties:
     instance_type: Standard_D1_v2
@@ -485,5 +485,5 @@ resource_pools:
   name: vms
   network: default
   stemcell:
-    sha1: 29100478650a3f05fc72f01262cde3fdef5b0e55
-    url: https://storage.googleapis.com/bosh-core-stemcells/1.688/bosh-stemcell-1.688-azure-hyperv-ubuntu-noble.tgz
+    sha1: 344f431136566acca16ff1f607e59ec2e3dfa413
+    url: https://storage.googleapis.com/bosh-core-stemcells/1.715/bosh-stemcell-1.715-azure-hyperv-ubuntu-noble.tgz

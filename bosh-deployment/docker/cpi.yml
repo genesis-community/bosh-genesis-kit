@@ -3,15 +3,15 @@
   type: replace
   value:
     name: bosh-docker-cpi
-    sha1: 37ce3f80aea4fefea9898c44d32a90f47ca14e91
-    url: https://bosh.io/d/github.com/cloudfoundry/bosh-docker-cpi-release?v=0.2.21
-    version: 0.2.21
+    sha1: b225bb5be4f6677743d3dd0a75205cbbd8325036
+    url: https://bosh.io/d/github.com/cloudfoundry/bosh-docker-cpi-release?v=0.2.27
+    version: 0.2.27
 - name: stemcell
   path: /resource_pools/name=vms/stemcell?
   type: replace
   value:
-    sha1: fd0a4535acc70ffca39738d984809322be4c2c61
-    url: https://storage.googleapis.com/bosh-core-stemcells/1.688/bosh-stemcell-1.688-warden-boshlite-ubuntu-noble.tgz
+    sha1: 922d5f2352d2425f208532ad5f9153a3bf306112
+    url: https://storage.googleapis.com/bosh-core-stemcells/1.715/bosh-stemcell-1.715-warden-boshlite-ubuntu-noble.tgz
 - path: /networks/name=default/subnets/0/cloud_properties?
   type: replace
   value:

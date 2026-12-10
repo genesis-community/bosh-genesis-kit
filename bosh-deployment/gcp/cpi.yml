@@ -3,15 +3,15 @@
   type: replace
   value:
     name: bosh-google-cpi
-    sha1: 49f6150c21b358a082bdd142879c603f22c66dad
-    url: https://bosh.io/d/github.com/cloudfoundry/bosh-google-cpi-release?v=50.1.9
-    version: 50.1.9
+    sha1: 9532b86bc3efff4bb5b1a22a014bfd4d0fee162d
+    url: https://bosh.io/d/github.com/cloudfoundry/bosh-google-cpi-release?v=50.1.13
+    version: 50.1.13
 - name: stemcell
   path: /resource_pools/name=vms/stemcell?
   type: replace
   value:
-    sha1: 986173c33aa4ab1b06d5b9d04a60c0877f625ac2
-    url: https://storage.googleapis.com/bosh-gce-light-stemcells/1.688/light-bosh-stemcell-1.688-google-kvm-ubuntu-noble.tgz
+    sha1: 33b10e693fca9b5302c030306055655c3ef2d15f
+    url: https://storage.googleapis.com/bosh-gce-light-stemcells/1.715/light-bosh-stemcell-1.715-google-kvm-ubuntu-noble.tgz
 - path: /resource_pools/name=vms/cloud_properties?
   type: replace
   value:

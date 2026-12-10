@@ -1,4 +1,4 @@
 exodus:
-  bosh-deployment-version: d7698e30c5e85413475764ad67d0cf56e73905c2
-  bosh-deployment-date:    2026-Oct-07 14:33:58 UTC
-  bosh-deployment-url:     https://github.com/cloudfoundry/bosh-deployment/tree/d7698e30c5e85413475764ad67d0cf56e73905c2
+  bosh-deployment-version: 20c5ae5a91e87f4cb459e95bf6e22ad38cd2515d
+  bosh-deployment-date:    2026-Dec-10 21:38:26 UTC
+  bosh-deployment-url:     https://github.com/cloudfoundry/bosh-deployment/tree/20c5ae5a91e87f4cb459e95bf6e22ad38cd2515d

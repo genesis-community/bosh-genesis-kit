@@ -3,15 +3,15 @@
   type: replace
   value:
     name: bosh-aws-cpi
-    sha1: 38be6e364f1dc94c5599f509b0e05837a6bfb68e
-    url: https://bosh.io/d/github.com/cloudfoundry/bosh-aws-cpi-release?v=107.3.3
-    version: 107.3.3
+    sha1: af223f8c9aa6e7175e116248b3d35f4b5f8d32c7
+    url: https://bosh.io/d/github.com/cloudfoundry/bosh-aws-cpi-release?v=107.5.0
+    version: 107.5.0
 - name: stemcell
   path: /resource_pools/name=vms/stemcell?
   type: replace
   value:
-    sha1: 0490c8a7baa68270d78086afa16209a4fc807c22
-    url: https://storage.googleapis.com/bosh-aws-light-stemcells/1.688/light-bosh-stemcell-1.688-aws-xen-hvm-ubuntu-noble.tgz
+    sha1: ffacd5992d4ad48ff0b24f27be61467f4bce593e
+    url: https://storage.googleapis.com/bosh-aws-light-stemcells/1.715/light-bosh-stemcell-1.715-aws-xen-hvm-ubuntu-noble.tgz
 - path: /resource_pools/name=vms/cloud_properties?
   type: replace
   value:

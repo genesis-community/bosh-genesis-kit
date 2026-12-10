@@ -36,9 +36,9 @@ exodus:
   admin_password: <!{meta.vault}/users/admin:password!>
   admin_username: admin
   bosh: null
-  bosh-deployment-date: 2026-Oct-07 14:33:58 UTC
-  bosh-deployment-url: https://github.com/cloudfoundry/bosh-deployment/tree/d7698e30c5e85413475764ad67d0cf56e73905c2
-  bosh-deployment-version: d7698e30c5e85413475764ad67d0cf56e73905c2
+  bosh-deployment-date: 2026-Dec-10 21:38:26 UTC
+  bosh-deployment-url: https://github.com/cloudfoundry/bosh-deployment/tree/20c5ae5a91e87f4cb459e95bf6e22ad38cd2515d
+  bosh-deployment-version: 20c5ae5a91e87f4cb459e95bf6e22ad38cd2515d
   ca_cert: <!{meta.vault}/ssl/ca:certificate!>
   credhub_ca_cert: <!{meta.vault}/credhub/server:certificate!>
   credhub_password: <!{meta.vault}/uaa/users/credhub-cli:password!>
@@ -453,29 +453,29 @@ networks:
   type: manual
 releases:
 - name: bosh
-  sha1: 85ebbd9ea8f7215471db8ec18f64af2744abd967
-  url: https://bosh.io/d/github.com/cloudfoundry/bosh?v=283.1.11
-  version: 283.1.11
+  sha1: 650f18ed02934b5ce09e0e7e0c535230eb29d724
+  url: https://bosh.io/d/github.com/cloudfoundry/bosh?v=284.0.0
+  version: 284.0.0
 - name: bpm
-  sha1: 536583e174d33111eaa7bab10368eb14dfb45513
-  url: https://bosh.io/d/github.com/cloudfoundry/bpm-release?v=1.4.41
-  version: 1.4.41
+  sha1: d655f30ddcc0b847605ea8153eed4c488ddf84ed
+  url: https://bosh.io/d/github.com/cloudfoundry/bpm-release?v=1.4.46
+  version: 1.4.46
 - name: uaa
-  sha1: 1bbbac94e354fcfdab306ac7e61cb342ecf61b30
-  url: https://bosh.io/d/github.com/cloudfoundry/uaa-release?v=79.8.0
-  version: 79.8.0
+  sha1: ac852df548f751296f663ef601bb0ca405c3dd5e
+  url: https://bosh.io/d/github.com/cloudfoundry/uaa-release?v=79.13.0
+  version: 79.13.0
 - name: credhub
-  sha1: 1fc2911675acba1cc9e66ad0a52bc8de906b9072
-  url: https://bosh.io/d/github.com/pivotal-cf/credhub-release?v=2.15.25
-  version: 2.15.25
+  sha1: d3a8c24b34c8ad0110874901d667df9069d0e356
+  url: https://bosh.io/d/github.com/pivotal-cf/credhub-release?v=2.17.0
+  version: 2.17.0
 - name: os-conf
-  sha1: 5f89841524d69e8847b83e0d0df29a0e2b8c185b
-  url: https://bosh.io/d/github.com/cloudfoundry/os-conf-release?v=23.0.3
-  version: 23.0.3
+  sha1: a8129bb314f2cfd3292cd127cb108b09b4fcb0be
+  url: https://bosh.io/d/github.com/cloudfoundry/os-conf-release?v=23.0.5
+  version: 23.0.5
 - name: bosh-vsphere-cpi
-  sha1: f4faca089d3681858c77b84e8b2cee2f71644a59
-  url: https://bosh.io/d/github.com/cloudfoundry/bosh-vsphere-cpi-release?v=98.0.11
-  version: 98.0.11
+  sha1: 04614260c82c210b001994032e3d9a428a3d18eb
+  url: https://bosh.io/d/github.com/cloudfoundry/bosh-vsphere-cpi-release?v=98.0.15
+  version: 98.0.15
 resource_pools:
 - cloud_properties:
     cpu: test-cpu
@@ -499,5 +499,5 @@ resource_pools:
   name: vms
   network: default
   stemcell:
-    sha1: 36db6066b0db825235a4cdba6b92ee45d388c7d8
-    url: https://storage.googleapis.com/bosh-core-stemcells/1.688/bosh-stemcell-1.688-vsphere-esxi-ubuntu-noble.tgz
+    sha1: d11b42b07675ca4df25aa43e91181f9e8f6cf863
+    url: https://storage.googleapis.com/bosh-core-stemcells/1.715/bosh-stemcell-1.715-vsphere-esxi-ubuntu-noble.tgz

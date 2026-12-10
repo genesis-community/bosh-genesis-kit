@@ -22,7 +22,7 @@ meta:
 
     manifest:
       package: bosh-deployment
-      branch:  master
+      branch:  main
 
     bosh_releases:
     - name:       bosh

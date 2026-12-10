@@ -3,15 +3,15 @@
   type: replace
   value:
     name: bosh-openstack-cpi
-    sha1: 6f0f9eb4ccc38a9d6579581b5858299dda263a6b
-    url: https://bosh.io/d/github.com/cloudfoundry/bosh-openstack-cpi-release?v=56.0.0
-    version: 56.0.0
+    sha1: c1ea875da0f1a352dc560c2ee3ea92a0b1e7cd6c
+    url: https://bosh.io/d/github.com/cloudfoundry/bosh-openstack-cpi-release?v=56.1.2
+    version: 56.1.2
 - name: stemcell
   path: /resource_pools/name=vms/stemcell?
   type: replace
   value:
-    sha1: 1310b79ca048359dd2dda67e5141d6276a00e3bd
-    url: https://storage.googleapis.com/bosh-core-stemcells/1.688/bosh-stemcell-1.688-openstack-kvm-ubuntu-noble.tgz
+    sha1: d02c93e55a86a28cc1a30c37078a54ab8b7ae96c
+    url: https://storage.googleapis.com/bosh-core-stemcells/1.715/bosh-stemcell-1.715-openstack-kvm-ubuntu-noble.tgz
 - path: /resource_pools/name=vms/cloud_properties?
   type: replace
   value:

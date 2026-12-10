@@ -796,7 +796,7 @@ The feature writes these properties onto the director's own CPI job and nowhere 
 
 The feature also mounts the journal directory into the director's BPM worker processes, because the director runs every CPI call inside one of them and BPM gives each job only its own store directory. Without that mount the CPI cannot see the journal it has to lock. Every set-managed placement then fails. The feature sets `director.cpi_additional_volumes` to one entry, which names the same `pve_storage_allocation_journal_dir` that the CPI properties carry. That entry carries `writable: true`, because the CPI writes the journal, and `mount_only: true`, because the `pve_cpi` job's pre-start already creates the directory as `vcap` with mode 0700. The bosh release appends that list to each worker's `unrestricted_volumes`, next to the CPI job and log directories it derives from `director.cpi_job`. This is the only place the kit sets `director.cpi_additional_volumes`, so an environment that needs another volume has to add it alongside the journal rather than on its own.
 
-That property arrived in the bosh release at v283.0.0. The kit's vendored bosh-deployment pins 283.1.11, so a director on the kit's own bosh release already has it. An environment that pins bosh in its own `releases:` block has to keep that pin at 283.0.0 or newer. An older director ignores the property without complaining. Every set-managed placement it tries then fails on a journal the CPI cannot open. On 283.0.0 the worker volumes apply unconditionally, and from 283.1.1 they apply unless we set `director.use_bpm_for_workers` to false.
+That property arrived in the bosh release at v283.0.0. The kit's vendored bosh-deployment pins 284.0.0, so a director on the kit's own bosh release already has it. An environment that pins bosh in its own `releases:` block has to keep that pin at 283.0.0 or newer. An older director ignores the property without complaining. Every set-managed placement it tries then fails on a journal the CPI cannot open. On 283.0.0 the worker volumes apply unconditionally, and from 283.1.1 they apply unless we set `director.use_bpm_for_workers` to false.
 
 Three optional CPI properties are left out of the feature on purpose, because each one changes a default we want the CPI to pick for itself:
 
@@ -876,6 +876,20 @@ You can customize the database usernames and names with these parameters:
 #### TLS Configuration
 
 TLS is enabled by default for connecting to external databases. If your database doesn't support TLS, you can disable it with the `external-db-no-tls` feature.
+
+From credhub 2.17.0, which the kit pins, CredHub verifies a PostgreSQL server's certificate in full when TLS is on. It checks the certificate against `credhub.data_storage.tls_ca` (the `external_db_ca` param, or the `ca` key under OCFP), and it checks that the certificate names the host it connects to. Earlier releases encrypted the connection without checking either. A database whose certificate doesn't carry the host name or IP address in `external_db_host` stops CredHub at startup. Some managed databases, such as Cloud SQL reached by private IP, serve exactly that kind of certificate. For those we can keep the CA check and skip only the host name check, by setting the property ourselves in the environment file:
+
+```yaml
+instance_groups:
+- name: bosh
+  jobs:
+  - name: credhub
+    properties:
+      credhub:
+        data_storage:
+          hostname_verification:
+            enabled: false
+```
 
 > **Warning**: Using databases without TLS is not recommended for production deployments as it exposes sensitive data in transit.
 
@@ -1122,13 +1136,13 @@ kit:
   - resolute
 ```
 
-The feature loads `bosh-deployment/misc/use-compiled-resolute-releases.yml` after the noble-compiled release files, so the resolute builds of bosh, bpm, uaa, credhub, and backup-and-restore-sdk (when `bbr` is on) replace the noble ones. The kit then removes the garden-runc release that file would otherwise add, along with backup-and-restore-sdk when `bbr` is off, so a resolute director carries no release it does not use. Every other release the kit adds, such as os-conf, bosh-dns, node-exporter, openbao, and the CPI, is not stemcell-compiled and needs no change.
+The feature loads `bosh-deployment/misc/use-compiled-resolute-releases.yml` after the noble-compiled release files, so the resolute builds of bosh, bpm, uaa, credhub, and backup-and-restore-sdk (when `bbr` is on) replace the noble ones. Upstream compiles those builds against ubuntu-resolute 1.119. A parent director only uses compiled packages on a stemcell with the same major version, so a director-deployed BOSH needs a 1.x resolute stemcell, such as 1.97 or 1.119. On a 0.x stemcell, such as the 0.184 that earlier kit releases were compiled for, the deploy fails, because a compiled release carries no source for the parent to compile. A `create-env` BOSH does not check, but we keep it on a 1.x stemcell as well. The kit then removes the garden-runc release that file would otherwise add, along with backup-and-restore-sdk when `bbr` is off, so a resolute director carries no release it does not use. Every other release the kit adds, such as os-conf, bosh-dns, node-exporter, openbao, and the CPI, is not stemcell-compiled and needs no change.
 
 How the stemcell changes depends on how the director is deployed.
 
 - On a director-deployed BOSH, the feature sets the `os` of the director's stemcell to `ubuntu-resolute`. The `stemcell_version` param still selects the version, and defaults to `latest`. We upload the stemcell to the parent director first.
 
-- On a `create-env` BOSH, the stemcell for PVE comes from the `stemcell_url` and `stemcell_sha1` params, so we point them at a resolute stemcell ourselves. For the other IaaSes the feature also loads the matching `bosh-deployment/<iaas>/use-resolute.yml`, which pins the resolute stemcell for that CPI.
+- On a `create-env` BOSH, the stemcell for PVE comes from the `stemcell_url` and `stemcell_sha1` params, so we point them at a 1.x resolute stemcell ourselves, such as the 1.97 `bosh-openstack-kvm-ubuntu-resolute` tarball. For the other IaaSes the feature also loads the matching `bosh-deployment/<iaas>/use-resolute.yml`, which pins the resolute stemcell for that CPI. Upstream pins 1.119 for every IaaS except STACKIT, where it still names 0.148, so the kit pins the STACKIT file to the 1.97 openstack-kvm stemcell itself.
 
 The feature cannot be combined with `source-releases`, since source releases are compiled on the director for whatever stemcell it runs, while `resolute` pins prebuilt tarballs. It is also not supported on `warden`, whose bosh-lite releases are pinned per stemcell.
 
@@ -1252,7 +1266,7 @@ Details:
 
 Every deployment that uses none of the `external-db-*` features keeps the `bosh`, `uaa`, and `credhub` databases together in a single PostgreSQL server, and so does every OCFP environment that asks for `internal-db`. That server is the one the `postgres` job runs on `127.0.0.1:5432`. The `bbr-uaadb` and `bbr-credhubdb` jobs point at it as the `postgres` superuser, and `database-backup-restorer` dumps it from there. Two consequences are worth knowing before you rely on the backups.
 
-The first is a version pairing that nothing in the manifest checks. The SDK ships client binaries for a fixed set of server versions, and its README lists PostgreSQL 13, 15, 16, 17, and 18. The vendored ops file pins `backup-and-restore-sdk` at 1.20.5, and `bosh-deployment/bosh.yml` pins the BOSH release at 283.1.11, whose `postgres` job carries the `postgres-15` and `postgres-13` packages. The pairing therefore holds as the kit stands today. Recheck it whenever either pin moves, because a mismatch never shows up in a rendered manifest. It surfaces as a dump failure the first time somebody runs a backup.
+The first is a version pairing that nothing in the manifest checks. The SDK ships client binaries for a fixed set of server versions, and the README of the pinned release lists PostgreSQL 15, 16, 17, and 18. The vendored ops file pins `backup-and-restore-sdk` at 1.20.11, and `bosh-deployment/bosh.yml` pins the BOSH release at 284.0.0, whose `postgres` job runs PostgreSQL 15. It still carries the `postgres-13` package, but only so that its pre-start can upgrade an older data directory to 15. The pairing therefore holds as the kit stands today. SDK 1.20.11 has no PostgreSQL 13 client, so a director that runs PostgreSQL 13 needs its data upgraded to 15 before its backups work again. Recheck it whenever either pin moves, because a mismatch never shows up in a rendered manifest. It surfaces as a dump failure the first time somebody runs a backup.
 
 The second is that a restore rewrites the databases in place, in that same server. Since all three databases share it, treat the artifacts that bbr produces for one director as a set, and restore them together. Restoring UAA or CredHub on their own, against a director whose `bosh` database has since moved on, leaves the three out of step with each other.
 

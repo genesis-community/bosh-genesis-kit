@@ -3,15 +3,15 @@
   type: replace
   value:
     name: bosh-azure-cpi
-    sha1: 6c9868c090c1e235fe55c3956f95271ed32d22cb
-    url: https://bosh.io/d/github.com/cloudfoundry/bosh-azure-cpi-release?v=53.1.9
-    version: 53.1.9
+    sha1: 6b7194c8943d2733ac6101da6eb806dc043ee69a
+    url: https://bosh.io/d/github.com/cloudfoundry/bosh-azure-cpi-release?v=53.1.12
+    version: 53.1.12
 - name: stemcell
   path: /resource_pools/name=vms/stemcell?
   type: replace
   value:
-    sha1: 29100478650a3f05fc72f01262cde3fdef5b0e55
-    url: https://storage.googleapis.com/bosh-core-stemcells/1.688/bosh-stemcell-1.688-azure-hyperv-ubuntu-noble.tgz
+    sha1: 344f431136566acca16ff1f607e59ec2e3dfa413
+    url: https://storage.googleapis.com/bosh-core-stemcells/1.715/bosh-stemcell-1.715-azure-hyperv-ubuntu-noble.tgz
 - path: /resource_pools/name=vms/cloud_properties?
   type: replace
   value:
