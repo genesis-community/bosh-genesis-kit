@@ -82,9 +82,11 @@ sub perform {
 		}
 		$self->add_feature('+doomsday-credentials');
 		$self->add_feature('+blacksmith-credentials');
+		$self->add_feature('+bloc-worker-credentials');
 	} else {
 		$self->add_feature('+doomsday-credentials') if $self->has_feature('doomsday-integration');
 		$self->add_feature('+blacksmith-credentials') if $self->has_feature('blacksmith-integration');
+		$self->add_feature('+bloc-worker-credentials') if $self->has_feature('bloc-worker-integration');
 	}
 
 	# OpenBao seal mode: +openbao-static-seal scopes the static seal key in

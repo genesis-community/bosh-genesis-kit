@@ -19,6 +19,7 @@ test_env(name => 'skip-op-users',         cloud_config => 'vsphere');
 test_env(name => 'vault-credhub-proxy',   cloud_config => 'vsphere');
 test_env(name => 'node-exporter',         cloud_config => 'vsphere');
 test_env(name => 'blacksmith-integration',cloud_config => 'vsphere');
+test_env(name => 'bloc-worker-integration',cloud_config => 'vsphere');
 test_env(name => 'openbao',               cloud_config => 'vsphere');
 
 # OpenBao seal modes.  The openbao env above sets no seal mode and has no

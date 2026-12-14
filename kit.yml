@@ -225,6 +225,10 @@ credentials:
     users/doomsday:
       password: random 30
 
+  +bloc-worker-credentials:
+    users/bloc-worker:
+      password: random 64
+
   +proto: &proto
     mbus_bootstrap:
       password: random 64

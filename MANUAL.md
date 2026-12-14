@@ -1280,6 +1280,18 @@ The addon publishes four exodus keys for the broker to use. `blacksmith_credhub_
 
 An existing BOSH director requires `genesis add-secrets` before its next deploy to create the new vault credential. The subsequent director deploy will then create the `blacksmith_credhub` UAA client using that secret.
 
+### Reading the Director from a Bloc: `bloc-worker-integration`
+
+The `bloc-worker-integration` feature gives the bloc worker its own read-only access to this director. It creates a `bloc_worker` UAA client with the `client_credentials` grant, an empty scope, and the single authority `bosh.read`, so the worker can look at the director and can never change it. The client is separate from the admin client and from the `prometheus` client, and its secret is generated at `users/bloc-worker:password` under the environment's vault base.
+
+Under the `ocfp` feature the addon is part of the feature, so we do not list `bloc-worker-integration` ourselves, and the blueprint warns if we do. A director that does not use `ocfp` turns it on by listing the feature.
+
+The addon publishes four exodus keys, and `ocfp bosh access` reads them by these names. `uaa_url` holds the director's UAA address on port 8443, `uaa_ca_cert` carries the director CA certificate, `bloc_worker_client_id` holds `bloc_worker`, and `bloc_worker_client_secret` holds the generated secret from the vault.
+
+With the director's `bosh.read` scope the client can list deployments, read a deployment's manifest, list its VMs and instances (including `format=full`, which starts a task that the client may then read), list and read tasks with `type=event`, `type=result`, or `type=none` output, list events, and read releases, stemcells, and configs. Three things need more than `bosh.read`, and the addon does not widen the scope for them. Reading a single event by its id, `GET /events/:id`, needs `bosh.admin`, so the worker lists events instead. Task output of type `debug` or `cpi`, which is also what a request without a type returns, needs `bosh.admin`, so the worker always passes the type. Listing a deployment's variables, `GET /deployments/:name/variables`, needs `bosh.admin` as well.
+
+An existing BOSH director requires `genesis add-secrets` before its next deploy to create the new vault credential. The next director deploy then creates the `bloc_worker` UAA client with that secret.
+
 ### Prometheus Integration: `node-exporter`
 
 To add the node exporter for integration with Prometheus, add the `node-exporter` feature.  This is only needed when using `proto` features, as it is normally integrated via the runtime config.  There are no parameters needed for this feature.

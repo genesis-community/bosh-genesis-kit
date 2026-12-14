@@ -1,0 +1,27 @@
+---
+# The bloc worker's read-only access to this director.
+#
+# The worker reads deployments, VMs, instances, tasks, events, releases,
+# stemcells, configs, and manifests through `ocfp bosh access`, which takes the
+# four exodus keys below.  The client holds bosh.read and nothing else, so it
+# can read the director and can never change it.  It is not the admin client,
+# and it is not the prometheus client.
+exodus:
+  uaa_url: (( concat "https://" params.static_ip ":8443" ))
+  uaa_ca_cert: (( vault meta.vault "/ssl/ca:certificate" ))
+  bloc_worker_client_id: bloc_worker
+  bloc_worker_client_secret: (( vault meta.vault "/users/bloc-worker:password" ))
+
+instance_groups:
+- name: bosh
+  jobs:
+  - name: uaa
+    properties:
+      uaa:
+        clients:
+          bloc_worker:
+            authorities: bosh.read
+            authorized-grant-types: client_credentials
+            override: true
+            scope: ""
+            secret: (( vault meta.vault "/users/bloc-worker:password" ))

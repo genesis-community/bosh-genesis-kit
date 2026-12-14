@@ -219,4 +219,36 @@ subtest 'trust-bosh under ocfp is folded into the ocfp feature' => sub {
 		'the classic overlay is not selected');
 };
 
+subtest 'ocfp carries the bloc worker UAA client' => sub {
+	my ($files, $err) = blueprint(
+		iaas => 'gcp', type => 'ocf', ocfp => 1,
+		features => [qw/ocfp/],
+	);
+	ok(defined $files, 'the blueprint completes') or diag($err);
+	is(count_of('overlay/addons/bloc-worker-integration.yml', $files // []), 1,
+		'the bloc-worker-integration overlay is selected exactly once');
+	ok(-f "$KIT/$_", "selected file exists: $_") for @{ $files // [] };
+};
+
+subtest 'bloc-worker-integration under ocfp is folded into the ocfp feature' => sub {
+	my ($files, $err) = blueprint(
+		iaas => 'gcp', type => 'ocf', ocfp => 1,
+		features => [qw/ocfp bloc-worker-integration/],
+	);
+	ok(defined $files, 'the blueprint completes') or diag($err);
+	is(count_of('overlay/addons/bloc-worker-integration.yml', $files // []), 1,
+		'the overlay is still selected exactly once');
+};
+
+subtest 'bloc-worker-integration in a classic env adds the UAA client' => sub {
+	my ($files, $err) = blueprint(
+		iaas => 'vsphere',
+		features => [qw/bloc-worker-integration +bloc-worker-credentials/],
+	);
+	ok(defined $files, 'the blueprint completes, and the credentials feature is a no-op') or diag($err);
+	is(count_of('overlay/addons/bloc-worker-integration.yml', $files // []), 1,
+		'the bloc-worker-integration overlay is selected exactly once');
+	ok(-f "$KIT/$_", "selected file exists: $_") for @{ $files // [] };
+};
+
 done_testing;

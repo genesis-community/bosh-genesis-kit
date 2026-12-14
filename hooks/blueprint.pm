@@ -51,15 +51,15 @@ sub perform {
 		+proto skip-op-users vault-credhub-proxy external-db-no-tls okta
 		s3-blobstore iam-instance-profile s3-blobstore-iam-instance-profile
 		minio-blobstore node-exporter source-releases resolute use-jammy trust-blacksmith-ca
-		blacksmith-integration doomsday-integration bosh-metrics bosh-lb
-		bosh-dns-healthcheck netop-access sysop-access openbao bbr trust-parent-bosh
+		blacksmith-integration doomsday-integration bloc-worker-integration
+		bosh-metrics bosh-lb bosh-dns-healthcheck netop-access sysop-access openbao bbr trust-parent-bosh
 		trust-bosh
 		pve-external-blobstore pve-userpass-auth pve-ha-dlb pve-storage-sets
 	);
 
 	my @ocfp_included_features = qw(
 		trust-blacksmith-ca trust-parent-bosh trust-bosh
-		blacksmith-integration doomsday-integration
+		blacksmith-integration doomsday-integration bloc-worker-integration
 		netop-access sysop-access toolbelt
 	);
 
@@ -409,7 +409,8 @@ sub perform {
 				"ocfp/ocfp.yml",
 				"ocfp/${ocfp_iaas}/base.yml",
 				"ocfp/${ocfp_iaas}/${env_type}.yml",
-				"overlay/addons/doomsday-integration.yml"
+				"overlay/addons/doomsday-integration.yml",
+				"overlay/addons/bloc-worker-integration.yml"
 			);
 			$self->remove_files( "overlay/cpis/${ocfp_iaas}.yml", "overlay/cpis/${ocfp_iaas}-proto.yml", );
 
@@ -699,7 +700,7 @@ sub perform {
 # Support methods {{{
 my $_basic_features = {map { ( $_, 1 ) } qw(
 	vault-credhub-proxy node-exporter bosh-metrics okta blacksmith-integration
-	doomsday-integration openbao
+	doomsday-integration bloc-worker-integration openbao
 )};
 sub basic_feature { return $_basic_features->{ $_[0] }; }
 
@@ -709,6 +710,7 @@ my $_noop_features = {map { ( $_, 1 ) } qw(
 	skip-op-users bosh-dns-healthcheck netop-access sysop-access toolbelt
 	+aws-secret-access-keys +s3-blobstore-secret-access-keys +external-db
 	+ocfp-ext-db +internal-database +blacksmith-credentials +doomsday-credentials
+	+bloc-worker-credentials
 	pve-external-blobstore pve-userpass-auth pve-ha-dlb pve-storage-sets
 	+aws +azure +google +vsphere +openstack +pve +stackit +warden
 	+openbao-static-seal
