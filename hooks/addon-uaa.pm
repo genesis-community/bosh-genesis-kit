@@ -1543,20 +1543,13 @@ sub users_export {
     info("#G{✓} Users exported to: $file}
 ");
   } else {
-    # Output to stdout if no file specified
-    eval {
-      require YAML::XS;
-      print YAML::XS::Dump($export_data);
-    };
-    if ($@) {
-      # Fallback to basic YAML output using save_to_yaml_file to temp file
-      my ($fh, $tmpfile) = tempfile(UNLINK => 1);
-      close($fh);
-      save_to_yaml_file($export_data, $tmpfile);
-      open(my $in, '<', $tmpfile) or bail("#R{[ERROR]} Failed to read temp file: $!");
-      print while <$in>;
-      close($in);
-    }
+    # With no file named, print the same YAML to stdout
+    my ($fh, $tmpfile) = tempfile(UNLINK => 1);
+    close($fh);
+    save_to_yaml_file($export_data, $tmpfile);
+    open(my $in, '<', $tmpfile) or bail("#R{[ERROR]} Failed to read temp file: $!");
+    print while <$in>;
+    close($in);
   }
 }
 
