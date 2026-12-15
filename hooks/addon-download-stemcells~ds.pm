@@ -1,4 +1,4 @@
-package Genesis::Hook::Addon::BOSH::DownloadStemcells v4.3.0;
+package Genesis::Hook::Addon::BOSH::DownloadStemcells v5.0.0;
 
 use strict;
 use warnings;

@@ -1,4 +1,4 @@
-package Genesis::Hook::PostDeploy::BOSH v4.3.0;
+package Genesis::Hook::PostDeploy::BOSH v5.0.0;
 
 use v5.20;
 use warnings;
