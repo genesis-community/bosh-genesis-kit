@@ -1206,7 +1206,7 @@ Parameters:
 
 Details:
 
-- The kit pins openbao-boshrelease 0.5.0, which ships OpenBao 2.7.2. The base
+- The kit pins openbao-boshrelease 0.5.1, which ships OpenBao 2.7.4. The base
   openbao addon sets `openbao.seal.type: shamir`, so the server unseals with
   Shamir key shares, and `openbao_seal: static` replaces that with the static
   seal, which unseals from a key instead.

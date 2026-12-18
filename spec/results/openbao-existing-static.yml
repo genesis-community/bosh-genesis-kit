@@ -450,9 +450,9 @@ releases:
   url: https://bosh.io/d/github.com/cloudfoundry/bosh-vsphere-cpi-release?v=98.0.15
   version: 98.0.15
 - name: openbao
-  sha1: sha256:133518349444fdbb0bf57f90d47ab0f7e0364cebf90948f6188699d03d885881
-  url: https://github.com/cloudfoundry-community/openbao-boshrelease/releases/download/v0.5.0/openbao-0.5.0.tgz
-  version: 0.5.0
+  sha1: sha256:181ac07a53beff75fd8629947c45cc05963f2192aa7ca4b4afad0ecc3af7ac24
+  url: https://github.com/cloudfoundry-community/openbao-boshrelease/releases/download/v0.5.1/openbao-0.5.1.tgz
+  version: 0.5.1
 stemcells:
 - alias: default
   os: ubuntu-noble
