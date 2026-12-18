@@ -1,4 +1,4 @@
-package Genesis::Hook::CpiConfig::BOSH v5.0.0;
+package Genesis::Hook::CpiConfig::BOSH v5.0.1;
 
 use strict;
 use warnings;

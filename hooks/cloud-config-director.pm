@@ -1,4 +1,4 @@
-package Genesis::Hook::CloudConfigDirector::BOSH v5.0.0;
+package Genesis::Hook::CloudConfigDirector::BOSH v5.0.1;
 
 use strict;
 use warnings;
